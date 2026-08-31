@@ -14,16 +14,25 @@ const DRAFT_CONTRACT = [
 	'规则：',
 	'1. title 必须是动词开头、可执行的一件事；一句话里有多件事就拆成多个 item。',
 	'2. priority 按紧迫/重要程度判断：死线近或后果严重=high，常规=medium，随手可做=low。',
-	'3. 相对日期（如"明天"、"下周五"）必须换算成基于"今天"的真实 YYYY-MM-DD；推不出来就省略 dueDate，绝不编造。',
+	'3. 相对日期必须换算成基于"今天"的真实 YYYY-MM-DD，换算锚点："明天"=今天日期+1 天，"后天"=+2 天，"下周X"=下一个星期X；推不出来就省略 dueDate，绝不编造。',
 	'4. 没有任何可拆任务时，items 给空数组 []，reply 照常点评。',
 ].join('\n');
 
-/** 当天日期上下文：服务端注入，让"下周五"能落成真实日期 */
+/**
+ * 当天日期上下文：服务端注入北京时间（UTC+8）的日期与星期，
+ * 并直接给出"明天"的日期锚点，避免模型用服务器 UTC 日期导致跨零点差一天。
+ */
 function todayContext(): string {
 	const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
-	const now = new Date();
-	const date = now.toISOString().slice(0, 10);
-	return `今天是 ${date} 星期${WEEKDAYS[now.getUTCDay()]}（UTC）。所有相对日期都以此为基准换算。`;
+	const DAY = 24 * 3600 * 1000;
+	const nowUtcMs = Date.now();
+	const beijing = new Date(nowUtcMs + 8 * 3600 * 1000);
+	const today = beijing.toISOString().slice(0, 10);
+	const tomorrow = new Date(nowUtcMs + 8 * 3600 * 1000 + DAY).toISOString().slice(0, 10);
+	return (
+		`今天是 ${today} 星期${WEEKDAYS[beijing.getUTCDay()]}（北京时间，UTC+8），` +
+		`明天是 ${tomorrow}。所有相对日期一律以北京时间的"今天"为基准换算：明天=今天+1 天。`
+	);
 }
 
 /** 文本拆解提示词 */

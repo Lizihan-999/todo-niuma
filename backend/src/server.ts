@@ -1,4 +1,5 @@
 import { createApp } from './app.js';
+import { getDatabaseUrl } from './db.js';
 import { JsonRepo, PostgresRepo } from './repo.js';
 import { loadDb, saveDb } from './store.js';
 
@@ -11,9 +12,10 @@ if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
 	process.exit(1);
 }
 
-// 有云库连接串 → Postgres 仓储；否则本地 JSON 文件兜底
-const repo = process.env.DATABASE_URL ? new PostgresRepo() : new JsonRepo();
-console.log(`[backend] storage: ${repo instanceof PostgresRepo ? 'Neon Postgres' : 'JSON file (local fallback)'}`);
+// 有云库连接串（与 getSql 同款优先级）→ Postgres 仓储；否则本地 JSON 文件兜底（仅本地开发）
+const repo = getDatabaseUrl() ? new PostgresRepo() : new JsonRepo();
+const repoKind: 'postgres' | 'json' = repo instanceof PostgresRepo ? 'postgres' : 'json';
+console.log(`[backend] storage: ${repoKind === 'postgres' ? 'Neon Postgres' : 'JSON file (local fallback)'}`);
 
 if (repo instanceof JsonRepo) {
 	// 启动时先把持久化数据读入内存；
@@ -23,7 +25,7 @@ if (repo instanceof JsonRepo) {
 	}
 }
 
-const app = createApp(repo);
+const app = createApp(repo, repoKind);
 
 app.listen(PORT, () => {
 	console.log(`[backend] todo api listening on http://localhost:${PORT}`);

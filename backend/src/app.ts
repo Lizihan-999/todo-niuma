@@ -1,18 +1,21 @@
 import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { requireAuth } from './auth.js';
-import healthRouter from './routes/health.js';
+import { createHealthRouter } from './routes/health.js';
 import { createAiRouter } from './routes/ai.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createTagsRouter } from './routes/tags.js';
 import { createTasksRouter } from './routes/tasks.js';
+import { getDatabaseUrl } from './db.js';
 import { JsonRepo, PostgresRepo, type TodoRepo } from './repo.js';
 
 export interface ApiError extends Error {
 	status?: number;
 }
 
-export function createApp(repo: TodoRepo): express.Express {
+export type RepoKind = 'postgres' | 'json' | 'none';
+
+export function createApp(repo: TodoRepo, repoKind: RepoKind = 'json'): express.Express {
 	const app = express();
 
 	// cookie 解析前置：AI 路由挂载在全局 body 解析之前，同样依赖它
@@ -25,7 +28,7 @@ export function createApp(repo: TodoRepo): express.Express {
 	app.use(express.json({ limit: '100kb' }));
 
 	// 公开路由：健康检查与登录鉴权本身不需要凭证
-	app.use('/api/health', healthRouter);
+	app.use('/api/health', createHealthRouter(repoKind));
 	app.use('/api/auth', createAuthRouter(repo));
 
 	// 业务路由：一律前置鉴权，未登录统一 401
@@ -51,12 +54,50 @@ export function createApp(repo: TodoRepo): express.Express {
 }
 
 /**
- * Vercel 函数入口（backend/src/app.ts 为 vercel.json 指定入口）：
- * 生产必连云库；本地无 DATABASE_URL 时用 JsonRepo 兜底。
- * 仓储惰性构造，且 PostgresRepo 构造本身不建立连接，模块加载无崩溃副作用。
+ * 生产缺云库连接串时的拒服仓储：任何数据方法都抛 503 语义错误，
+ * 避免静默回退到内存/文件存储造成跨实例数据丢失（任务 #24 根因）。
  */
-function createDefaultRepo(): TodoRepo {
-	return process.env.DATABASE_URL ? new PostgresRepo() : new JsonRepo();
+function createRefuseRepo(): TodoRepo {
+	return new Proxy({} as TodoRepo, {
+		get(_target, prop) {
+			// 兼容 await / 类型探测，其余属性一律返回抛错方法
+			if (prop === 'then' || typeof prop === 'symbol') return undefined;
+			return () => {
+				const err: ApiError = new Error('云库未配置，服务暂不可用（database not configured）');
+				err.status = 503;
+				throw err;
+			};
+		},
+	});
 }
 
-export default createApp(createDefaultRepo());
+/** 是否运行在托管生产环境（Vercel 运行时注入 VERCEL=1 且 NODE_ENV=production） */
+function isProductionRuntime(): boolean {
+	return process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
+}
+
+/**
+ * Vercel 函数入口（backend/src/app.ts 为 vercel.json 指定入口）。
+ * 仓储选择规则（任务 #24 加固）：
+ * 1. REPO_MODE=json 显式指定 → JsonRepo（本地/调试逃生门）；
+ * 2. 任一云库连接串存在（与 getSql 同款优先级，避免变量名分叉）→ PostgresRepo；
+ * 3. 无连接串且运行在生产 → 拒服仓储（503），绝不静默回退内存存储；
+ * 4. 无连接串且非生产 → JsonRepo 本地兜底。
+ */
+function createDefaultRepo(): { repo: TodoRepo; kind: RepoKind } {
+	if (process.env.REPO_MODE === 'json') {
+		return { repo: new JsonRepo(), kind: 'json' };
+	}
+	if (getDatabaseUrl()) {
+		return { repo: new PostgresRepo(), kind: 'postgres' };
+	}
+	if (process.env.REPO_MODE === 'postgres' || isProductionRuntime()) {
+		console.error('[app] 未找到云库连接串（DATABASE_URL/POSTGRES_URL_NON_POOLING/DATABASE_URL_UNPOOLED），生产环境拒绝回退本地存储');
+		return { repo: createRefuseRepo(), kind: 'none' };
+	}
+	return { repo: new JsonRepo(), kind: 'json' };
+}
+
+const { repo, kind } = createDefaultRepo();
+
+export default createApp(repo, kind);
