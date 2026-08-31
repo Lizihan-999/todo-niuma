@@ -2,6 +2,7 @@ import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { requireAuth } from './auth.js';
 import healthRouter from './routes/health.js';
+import { createAiRouter } from './routes/ai.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createTagsRouter } from './routes/tags.js';
 import { createTasksRouter } from './routes/tasks.js';
@@ -14,8 +15,14 @@ export interface ApiError extends Error {
 export function createApp(repo: TodoRepo): express.Express {
 	const app = express();
 
-	app.use(express.json({ limit: '100kb' }));
+	// cookie 解析前置：AI 路由挂载在全局 body 解析之前，同样依赖它
 	app.use(cookieParser());
+
+	// AI 路由：鉴权 + 4mb 解析（识图 base64 较大），必须先于全局 100kb 解析挂载，
+	// 否则 body 会被全局解析器按 100kb 截断（413）
+	app.use('/api/ai', requireAuth, express.json({ limit: '4mb' }), createAiRouter(repo));
+
+	app.use(express.json({ limit: '100kb' }));
 
 	// 公开路由：健康检查与登录鉴权本身不需要凭证
 	app.use('/api/health', healthRouter);
