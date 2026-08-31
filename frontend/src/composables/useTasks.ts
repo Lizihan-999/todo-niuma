@@ -37,18 +37,44 @@ export function useTasks() {
 	// 拉取序号：最新一次拉取/重置自增，晚到的旧响应（含切换账号场景）一律丢弃
 	let fetchSeq = 0;
 
-	/** 渲染层排序：逾期任务置顶，其余保持服务端排序（不改后端） */
+	// AI 军师排班：生效时 displayTasks 按其重排；任何拉取/排序切换/重置即清空还原
+	const aiRanking = ref<string[] | null>(null);
+
+	/**
+	 * 渲染层排序：
+	 * - 军师排班生效时按 AI 排名重排（未知任务沉底，同序保持原相对顺序），
+	 *   逾期置顶规则让位于 AI 排名；
+	 * - 否则逾期任务置顶，其余保持服务端排序（不改后端）
+	 */
 	const displayTasks = computed(() => {
 		const arr = [...tasks.value];
+		const ranking = aiRanking.value;
+		if (ranking) {
+			const rankIndex = new Map(ranking.map((id, i) => [id, i]));
+			arr.sort(
+				(a, b) => (rankIndex.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (rankIndex.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+			);
+			return arr;
+		}
 		arr.sort((a, b) => Number(isOverdueTask(b)) - Number(isOverdueTask(a)));
 		return arr;
 	});
+
+	/** 军师排班生效中：面板展示“切排序即还原”提示用 */
+	const aiRankingActive = computed(() => aiRanking.value !== null);
+
+	/** 照此执行：套用 AI 排名；空数组视为清除 */
+	function applyAiRanking(ids: string[]): void {
+		aiRanking.value = ids.length > 0 ? [...ids] : null;
+	}
 
 	const overdueCount = computed(() => tasks.value.filter(isOverdueTask).length);
 
 	async function fetchTasks(nextFilter?: TaskFilterState): Promise<void> {
 		if (nextFilter) filter.value = { ...nextFilter };
 		const seq = ++fetchSeq;
+		// 任何新拉取都还原排序：数据变了，旧排名不再可信（切排序/筛选即还原同理）
+		aiRanking.value = null;
 		loading.value = true;
 		error.value = '';
 		try {
@@ -76,6 +102,7 @@ export function useTasks() {
 	 */
 	function reset(): void {
 		fetchSeq += 1;
+		aiRanking.value = null;
 		tasks.value = [];
 		loading.value = false;
 		error.value = '';
@@ -84,8 +111,9 @@ export function useTasks() {
 		filter.value = {};
 	}
 
-	/** 排序控件变更：带 query 重新拉取（服务端排序） */
+	/** 排序控件变更：带 query 重新拉取（服务端排序），同时清除军师排班 */
 	async function setSort(key: TaskSortKey, dir?: SortOrder): Promise<void> {
+		aiRanking.value = null;
 		sortBy.value = key;
 		if (dir) order.value = dir;
 		await fetchTasks();
@@ -158,6 +186,7 @@ export function useTasks() {
 		order,
 		filter,
 		overdueCount,
+		aiRankingActive,
 		fetchTasks,
 		setSort,
 		toggleOrder,
@@ -166,5 +195,6 @@ export function useTasks() {
 		toggleComplete,
 		removeTask,
 		reset,
+		applyAiRanking,
 	};
 }

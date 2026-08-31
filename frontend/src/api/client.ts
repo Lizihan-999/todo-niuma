@@ -1,4 +1,5 @@
 import type {
+	AiDraftTask,
 	AuthUser,
 	LoginInput,
 	RegisterInput,
@@ -104,6 +105,14 @@ export const taskApi = {
 	remove(id: string): Promise<void> {
 		return request<void>(`/api/tasks/${id}`, { method: 'DELETE' });
 	},
+
+	/** AI 一期批量入库：任一非法整体 400（后端指明第几条），上限 20 条 */
+	batch(tasks: TaskCreateInput[]): Promise<Task[]> {
+		return request<Task[]>('/api/tasks/batch', {
+			method: 'POST',
+			body: JSON.stringify({ tasks }),
+		});
+	},
 };
 
 export const tagApi = {
@@ -162,5 +171,58 @@ export const authApi = {
 			if (isUnauthorizedError(err)) return null;
 			throw err;
 		}
+	},
+};
+
+/* ---------------- AI 军师接口（一期） ---------------- */
+
+/** 模型白名单 + 默认档：额度切换时后端会换默认档 */
+export interface AiModelCatalog {
+	text: { options: string[]; default: string };
+	vision: { options: string[]; default: string };
+}
+
+/** 拆解/识图产出：草稿条目 + 军师点评 + 被丢弃条数 */
+export interface AiParseResult {
+	items: AiDraftTask[];
+	reply: string;
+	dropped: number;
+}
+
+export interface AiRankEntry {
+	id: string;
+	reason: string;
+}
+
+export interface AiRankResult {
+	ranking: AiRankEntry[];
+	truncated: boolean;
+}
+
+export const aiApi = {
+	models(): Promise<AiModelCatalog> {
+		return request<AiModelCatalog>('/api/ai/models');
+	},
+
+	parseText(input: { text: string; model?: string }): Promise<AiParseResult> {
+		return request<AiParseResult>('/api/ai/parse-text', {
+			method: 'POST',
+			body: JSON.stringify(input),
+		});
+	},
+
+	parseImage(input: { image: string; model?: string }): Promise<AiParseResult> {
+		return request<AiParseResult>('/api/ai/parse-image', {
+			method: 'POST',
+			body: JSON.stringify(input),
+		});
+	},
+
+	/** 排班：服务端直接读当前用户未完成任务 */
+	rank(input: { model?: string } = {}): Promise<AiRankResult> {
+		return request<AiRankResult>('/api/ai/rank', {
+			method: 'POST',
+			body: JSON.stringify(input),
+		});
 	},
 };

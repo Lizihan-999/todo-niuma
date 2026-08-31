@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue';
 
 import type { CompletedFilter, Task, TaskCreateInput, TaskSortKey } from '@todo/shared';
 
@@ -17,13 +17,18 @@ import { useTasks } from '@/composables/useTasks';
 import { completionQuotes, pickRandom, welcomeQuotes } from '@/data/quotes';
 import { fireConfetti } from '@/utils/confetti';
 
+// 牛马军师面板：登录后才可能打开，懒加载拆出独立 chunk，不拖累首屏
+const AiPanel = defineAsyncComponent(() => import('@/components/AiPanel.vue'));
+
 const {
+	tasks,
 	displayTasks,
 	loading,
 	error,
 	sortBy,
 	order,
 	overdueCount,
+	aiRankingActive,
 	fetchTasks,
 	setSort,
 	toggleOrder,
@@ -32,6 +37,7 @@ const {
 	toggleComplete,
 	removeTask,
 	reset: resetTasks,
+	applyAiRanking,
 } = useTasks();
 
 const {
@@ -49,6 +55,7 @@ const { user, checking, checkSession, logout, markLoggedOut } = useAuth();
 
 const completedFilter = ref<CompletedFilter>('all');
 const editing = ref<Task | null>(null);
+const showAiPanel = ref(false);
 const toastMessage = ref('');
 const toastKey = ref(0);
 const bootError = ref('');
@@ -73,6 +80,8 @@ function resetAllViews(): void {
 	completedFilter.value = 'all';
 	editing.value = null;
 	bootError.value = '';
+	// 账号切换/登出时同步关军师面板，避免跨账号残留草稿交互
+	showAiPanel.value = false;
 }
 
 function buildFilter(): { tagId?: string; completed?: boolean } {
@@ -144,6 +153,28 @@ watch([activeTagId, completedFilter], () => {
 async function handleLogout(): Promise<void> {
 	await logout();
 	showToast('已打卡下班，牛马保重 🌙');
+}
+
+/* ---------------- 牛马军师 ---------------- */
+
+/** 批量入库成功：刷列表 + 梗语（面板内部已清空草稿） */
+async function handleAiImported(count: number): Promise<void> {
+	try {
+		await refreshTasks();
+		showToast(`军师拆的 ${count} 条活已上架，开干！📦`);
+	} catch (err) {
+		if (isUnauthorizedError(err)) {
+			sessionExpired();
+			return;
+		}
+		showToast(`刷新翻车了：${error.value}`);
+	}
+}
+
+/** 照此执行：套用军师排名（不重拉，纯前端重排；切排序/新拉取即还原） */
+function handleApplyRanking(ids: string[]): void {
+	applyAiRanking(ids);
+	showToast('军师排班已生效，切排序即还原 🪄');
 }
 
 /* ---------------- 任务交互 ---------------- */
@@ -303,6 +334,14 @@ async function handleRemoveTag(id: string): Promise<void> {
 					<h1 class="hero-title">牛马待办</h1>
 					<div class="user-box">
 						<span class="badge user-badge">🪪 {{ user?.username }}</span>
+						<button
+							class="btn btn--mini btn--blue"
+							type="button"
+							:aria-expanded="showAiPanel"
+							@click="showAiPanel = !showAiPanel"
+						>
+							牛马军师 🧠
+						</button>
 						<button class="btn btn--mini btn--pink" type="button" @click="handleLogout()">
 							下班打卡 🏃
 						</button>
@@ -374,6 +413,18 @@ async function handleRemoveTag(id: string): Promise<void> {
 				牛马待办 · 搬砖有排面，摸鱼有底线 🐟
 				<p class="footer-note">☁️ 数据已上云，换设备同账号同步</p>
 			</footer>
+
+			<!-- 牛马军师抽屉：覆盖层，不动 .layout 网格 -->
+			<AiPanel
+				v-if="showAiPanel"
+				:tasks="tasks"
+				:ai-ranking-active="aiRankingActive"
+				@close="showAiPanel = false"
+				@imported="handleAiImported"
+				@apply-ranking="handleApplyRanking"
+				@error="showToast($event)"
+				@unauthorized="sessionExpired()"
+			/>
 		</template>
 	</div>
 </template>
