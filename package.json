@@ -1,0 +1,16 @@
+{
+	"name": "todo-app",
+	"version": "0.1.0",
+	"private": true,
+	"packageManager": "pnpm@11.9.0",
+	"scripts": {
+		"dev:backend": "corepack pnpm --filter backend dev",
+		"dev:frontend": "corepack pnpm --filter frontend dev",
+		"dev": "concurrently \"corepack pnpm --filter backend dev\" \"corepack pnpm --filter frontend dev\"",
+		"format": "prettier --write ."
+	},
+	"devDependencies": {
+		"concurrently": "^9.2.0",
+		"prettier": "^3.6.2"
+	}
+}

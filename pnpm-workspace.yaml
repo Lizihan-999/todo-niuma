@@ -1,0 +1,9 @@
+packages: [ shared, backend, frontend ]
+
+allowBuilds:
+  esbuild: true
+
+onlyBuiltDependencies:
+  - esbuild
+
+verifyDepsBeforeRun: false

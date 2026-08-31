@@ -1,0 +1,379 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue';
+
+import type { CompletedFilter, Task, TaskCreateInput, TaskSortKey } from '@todo/shared';
+
+import { isUnauthorizedError } from '@/api/client';
+import FilterBar from '@/components/FilterBar.vue';
+import LoginView from '@/components/LoginView.vue';
+import MemeToast from '@/components/MemeToast.vue';
+import OverdueBanner from '@/components/OverdueBanner.vue';
+import TagManager from '@/components/TagManager.vue';
+import TaskForm from '@/components/TaskForm.vue';
+import TaskList from '@/components/TaskList.vue';
+import { useAuth } from '@/composables/useAuth';
+import { useTags } from '@/composables/useTags';
+import { useTasks } from '@/composables/useTasks';
+import { completionQuotes, pickRandom, welcomeQuotes } from '@/data/quotes';
+import { fireConfetti } from '@/utils/confetti';
+
+const {
+	displayTasks,
+	loading,
+	error,
+	sortBy,
+	order,
+	overdueCount,
+	fetchTasks,
+	setSort,
+	toggleOrder,
+	createTask,
+	updateTask,
+	toggleComplete,
+	removeTask,
+	reset: resetTasks,
+} = useTasks();
+
+const {
+	tags,
+	activeTagId,
+	fetchTags,
+	createTag,
+	updateTag,
+	removeTag,
+	setActiveTag,
+	reset: resetTags,
+} = useTags();
+
+const { user, checking, checkSession, logout, markLoggedOut } = useAuth();
+
+const completedFilter = ref<CompletedFilter>('all');
+const editing = ref<Task | null>(null);
+const toastMessage = ref('');
+const toastKey = ref(0);
+const bootError = ref('');
+// 横幅显隐始终由响应式逾期计数派生，保证乐观增删改后实时更新（修复：会话内删除最后一个逾期任务后横幅不消失）
+const showOverdueBanner = computed(() => overdueCount.value > 0);
+
+const activeTag = computed(() => tags.value.find((t) => t.id === activeTagId.value));
+
+function showToast(message: string): void {
+	toastMessage.value = message;
+	toastKey.value += 1;
+}
+
+/**
+ * 认证切换时把数据视图清回初始：
+ * 修复上一账号任务/标签短暂残留的视觉泄漏。
+ * reset 同时让在途请求作废，旧账号晚到的响应不会被写入。
+ */
+function resetAllViews(): void {
+	resetTasks();
+	resetTags();
+	completedFilter.value = 'all';
+	editing.value = null;
+	bootError.value = '';
+}
+
+function buildFilter(): { tagId?: string; completed?: boolean } {
+	return {
+		tagId: activeTagId.value,
+		completed: completedFilter.value === 'all' ? undefined : completedFilter.value === 'done',
+	};
+}
+
+async function refreshTasks(): Promise<void> {
+	await fetchTasks(buildFilter());
+}
+
+/** 首屏数据：标签与任务并行拉取；任一 401 → 回登录态 */
+async function boot(): Promise<void> {
+	bootError.value = '';
+	const results = await Promise.allSettled([fetchTags(), refreshTasks()]);
+	if (results.some((r) => r.status === 'rejected' && isUnauthorizedError(r.reason))) {
+		sessionExpired();
+		return;
+	}
+	if (results[0].status === 'rejected') {
+		bootError.value = '标签间塌房了，稍后再试';
+	}
+}
+
+/** 业务请求收到 401（登录失效）→ 重置为未登录态回到登录页 */
+function sessionExpired(): void {
+	// 已登出时（如登出后在途请求才带 401 回来）不重复处理、不弹无效提示；
+	// 视图重置统一由下方 watch(user) 驱动，这里不重复调用
+	if (!user.value) return;
+	markLoggedOut();
+	showToast('登录已失效，请重新打卡 🕐');
+}
+
+/*
+ * 认证状态的唯一响应式驱动（不再依赖 LoginView emit 事件链）：
+ * - null → 有效用户（登录/注册成功、刷新保持登录）：重置视图 + 欢迎梗语 + 拉当前账号数据
+ * - 有效用户 → null（登出 / 401 失效）：重置视图（幂等，多处触发无副作用）
+ * - 有效用户 → 另一用户：同上重新加载（守卫住理论路径）
+ * watch 回调在 user 赋值后必然执行（Vue 响应式保证，不依赖组件挂载/渲染时序），
+ * 状态存于模块级单例，主界面挂载时直接渲染已就绪数据。
+ */
+watch(user, (next, prev) => {
+	if ((next?.id ?? null) === (prev?.id ?? null)) return;
+	resetAllViews();
+	if (next) {
+		showToast(pickRandom(welcomeQuotes));
+		void boot();
+	}
+});
+
+onMounted(async () => {
+	// 首屏只探测登录态：me 成功后 user 变化会触发上方 watch 统一加载数据
+	await checkSession();
+});
+
+watch([activeTagId, completedFilter], () => {
+	// 未登录（含登出重置瞬间）不发业务请求
+	if (!user.value) return;
+	void refreshTasks().catch((err: unknown) => {
+		if (isUnauthorizedError(err)) sessionExpired();
+	});
+});
+
+/* ---------------- 登录门控 ---------------- */
+
+/** 登出：只清登录态，视图重置由 watch(user) 统一驱动（幂等） */
+async function handleLogout(): Promise<void> {
+	await logout();
+	showToast('已打卡下班，牛马保重 🌙');
+}
+
+/* ---------------- 任务交互 ---------------- */
+
+async function handleToggle(task: Task): Promise<void> {
+	const wasCompleted = task.completed;
+	try {
+		await toggleComplete(task);
+		// 有筛选条件时，完成状态变更会让该项与筛选语义不一致，重拉一次保持一致
+		if (completedFilter.value !== 'all' || activeTagId.value) {
+			await refreshTasks();
+		}
+		if (!wasCompleted) {
+			fireConfetti();
+			showToast(pickRandom(completionQuotes));
+		}
+	} catch (err) {
+		if (isUnauthorizedError(err)) {
+			sessionExpired();
+			return;
+		}
+		showToast(`翻车了：${error.value}`);
+	}
+}
+
+function startEdit(task: Task): void {
+	editing.value = task;
+	window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+async function handleSubmit(payload: TaskCreateInput): Promise<void> {
+	try {
+		if (editing.value) {
+			await updateTask(editing.value.id, {
+				...payload,
+				// 编辑时清空描述/截止日期 → 传 null 让后端清除
+				description: payload.description ?? null,
+				dueDate: payload.dueDate ?? null,
+			});
+			editing.value = null;
+			showToast('改好了，这活焕然一新 ✨');
+		} else {
+			await createTask(payload);
+			showToast('新活已上架，开干！💪');
+		}
+	} catch (err) {
+		if (isUnauthorizedError(err)) {
+			sessionExpired();
+			return;
+		}
+		showToast(`翻车了：${error.value}`);
+	}
+}
+
+async function handleRemove(task: Task): Promise<void> {
+	if (!window.confirm('确定把这个活送走？')) return;
+	try {
+		await removeTask(task.id);
+		if (editing.value?.id === task.id) editing.value = null;
+		showToast('这个活已被体面地送走 🕊️');
+	} catch (err) {
+		if (isUnauthorizedError(err)) {
+			sessionExpired();
+			return;
+		}
+		showToast(`送不走：${error.value}`);
+	}
+}
+
+function handleSort(key: TaskSortKey): void {
+	void setSort(key).catch((err: unknown) => {
+		if (isUnauthorizedError(err)) sessionExpired();
+	});
+}
+
+function handleToggleOrder(): void {
+	void toggleOrder().catch((err: unknown) => {
+		if (isUnauthorizedError(err)) sessionExpired();
+	});
+}
+
+/** 错误卡上的“再冲一次” */
+function handleRetry(): void {
+	void refreshTasks().catch((err: unknown) => {
+		if (isUnauthorizedError(err)) sessionExpired();
+	});
+}
+
+/* ---------------- 标签交互 ---------------- */
+
+async function handleCreateTag(name: string): Promise<void> {
+	try {
+		await createTag({ name });
+		showToast('新标签到货 🏷️');
+	} catch (err) {
+		if (isUnauthorizedError(err)) {
+			sessionExpired();
+			return;
+		}
+		showToast(err instanceof Error ? err.message : '标签创建失败');
+	}
+}
+
+async function handleRenameTag(id: string, name: string): Promise<void> {
+	try {
+		await updateTag(id, { name });
+	} catch (err) {
+		if (isUnauthorizedError(err)) {
+			sessionExpired();
+			return;
+		}
+		showToast(err instanceof Error ? err.message : '标签改名失败');
+	}
+}
+
+async function handleRemoveTag(id: string): Promise<void> {
+	try {
+		await removeTag(id);
+		// 标签删除后任务上的标签可能已被后端清理，刷新一次
+		await refreshTasks();
+	} catch (err) {
+		if (isUnauthorizedError(err)) {
+			sessionExpired();
+			return;
+		}
+		showToast(err instanceof Error ? err.message : '标签撕不掉');
+	}
+}
+</script>
+
+<template>
+	<div class="page">
+		<!-- 梗语录 Toast 在登录/未登录两态都可弹（登录成功/登出也要整活） -->
+		<MemeToast
+			v-if="toastMessage"
+			:key="toastKey"
+			:message="toastMessage"
+			@close="toastMessage = ''"
+		/>
+
+		<!-- 启动探测登录态：梗式加载屏 -->
+		<div v-if="checking" class="boot-screen">
+			<p class="boot-text">正在打卡…</p>
+			<p class="boot-sub">牛马身份核验中 🪪</p>
+		</div>
+
+		<!-- 未登录：牛马打卡处（登录/注册成功后 user 变化由 App 层 watch 统一驱动） -->
+		<LoginView v-else-if="!user" />
+
+		<!-- 已登录：全部原有界面（任务列表/娱乐机制零改动） -->
+		<template v-else>
+			<header class="hero">
+				<span class="deco deco--circle" aria-hidden="true"></span>
+				<span class="deco deco--triangle" aria-hidden="true"></span>
+				<span class="deco deco--square" aria-hidden="true"></span>
+				<div class="hero-top">
+					<h1 class="hero-title">牛马待办</h1>
+					<div class="user-box">
+						<span class="badge user-badge">🪪 {{ user?.username }}</span>
+						<button class="btn btn--mini btn--pink" type="button" @click="handleLogout()">
+							下班打卡 🏃
+						</button>
+					</div>
+				</div>
+				<p class="hero-subtitle">
+					<span class="marker">干完这单就下班</span> · 每一块砖都算数 🧱
+				</p>
+			</header>
+
+			<OverdueBanner v-if="showOverdueBanner" :count="overdueCount" />
+
+			<div v-if="bootError" class="error-card">💥 {{ bootError }}</div>
+
+			<main class="layout">
+				<aside class="side">
+					<TagManager
+						class="card"
+						:tags="tags"
+						:active-tag-id="activeTagId"
+						@select="setActiveTag"
+						@create="handleCreateTag"
+						@rename="handleRenameTag"
+						@remove="handleRemoveTag"
+					/>
+					<FilterBar
+						class="card"
+						:value="completedFilter"
+						:active-tag="activeTag"
+						@change="completedFilter = $event"
+						@clear-tag="setActiveTag(undefined)"
+					/>
+				</aside>
+
+				<section class="main-col">
+					<TaskForm
+						:key="editing ? editing.id : 'new'"
+						class="card"
+						:initial="editing ?? undefined"
+						:tags="tags"
+						:submit-text="editing ? '改好了 ✔' : '上架新活 📦'"
+						@submit="handleSubmit"
+						@cancel="editing = null"
+					/>
+
+					<div v-if="error" class="error-card">
+						💥 拉取翻车：{{ error }}
+						<button class="btn btn--mini" type="button" @click="handleRetry()">
+							再冲一次
+						</button>
+					</div>
+
+					<TaskList
+						:tasks="displayTasks"
+						:tags="tags"
+						:loading="loading"
+						:sort-by="sortBy"
+						:order="order"
+						@sort="handleSort"
+						@toggle-order="handleToggleOrder"
+						@toggle="handleToggle"
+						@edit="startEdit"
+						@remove="handleRemove"
+					/>
+				</section>
+			</main>
+
+			<footer class="footer">
+				牛马待办 · 搬砖有排面，摸鱼有底线 🐟
+				<p class="footer-note">☁️ 数据已上云，换设备同账号同步</p>
+			</footer>
+		</template>
+	</div>
+</template>

@@ -1,0 +1,106 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { neon } from '@neondatabase/serverless';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// 脚本内自行读取 ../.env（最稳：不依赖 tsx/node 的 --env-file 参数行为）
+// 已存在的环境变量优先，不被 .env 覆盖
+const envPath = path.join(__dirname, '..', '.env');
+if (fs.existsSync(envPath)) {
+	for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+		const match = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\S.*)\s*$/);
+		if (!match) continue;
+		let value = match[2];
+		if (
+			(value.startsWith('"') && value.endsWith('"')) ||
+			(value.startsWith("'") && value.endsWith("'"))
+		) {
+			value = value.slice(1, -1);
+		}
+		if (process.env[match[1]] === undefined) {
+			process.env[match[1]] = value;
+		}
+	}
+}
+
+const url =
+	process.env.POSTGRES_URL_NON_POOLING ??
+	process.env.DATABASE_URL_UNPOOLED ??
+	process.env.DATABASE_URL;
+if (!url) {
+	console.error('[init-schema] 未找到连接串（POSTGRES_URL_NON_POOLING / DATABASE_URL_UNPOOLED / DATABASE_URL）');
+	process.exit(1);
+}
+
+const sql = neon(url);
+
+// 读取 schema.sql 作为权威 DDL 源：校验语句构成与下方硬编码执行序列一致（防漂移）
+const ddl = fs.readFileSync(path.join(__dirname, '..', 'schema.sql'), 'utf8');
+const tableCount = (ddl.match(/CREATE TABLE IF NOT EXISTS/g) ?? []).length;
+const indexCount = (ddl.match(/CREATE INDEX IF NOT EXISTS/g) ?? []).length;
+if (tableCount !== 3 || indexCount !== 2) {
+	console.error(`[init-schema] schema.sql 结构变更（期望 3 表 + 2 索引，实际 ${tableCount} 表 + ${indexCount} 索引），请同步更新本脚本`);
+	process.exit(1);
+}
+
+/**
+ * 逐条执行 schema.sql 的 DDL。
+ * ⚠️ 实测该环境下两条执行路径行为不同：
+ * - sql.unsafe()（HTTP 路径）返回成功但 DDL 静默不落库；
+ * - tagged template（WebSocket 路径）正常。
+ * 且驱动按语句文本做进程级 prepared-statement 缓存，动态拼参的通用包装会撞缓存
+ * （08P01: bind 参数数不匹配），因此逐条写死为独立模板调用（与 schema.sql 一一对应）。
+ */
+await sql`CREATE TABLE IF NOT EXISTS users (
+  id UUID PRIMARY KEY, username TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+)`;
+console.log('[init-schema] (1/5) CREATE TABLE users ... OK');
+
+await sql`CREATE TABLE IF NOT EXISTS tags (
+  id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, color TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (user_id, name)
+)`;
+console.log('[init-schema] (2/5) CREATE TABLE tags ... OK');
+
+await sql`CREATE TABLE IF NOT EXISTS tasks (
+  id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT NOT NULL, description TEXT,
+  completed BOOLEAN NOT NULL DEFAULT false,
+  priority TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('low','medium','high')),
+  due_date TEXT,
+  tag_ids UUID[] NOT NULL DEFAULT '{}',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+)`;
+console.log('[init-schema] (3/5) CREATE TABLE tasks ... OK');
+
+await sql`CREATE INDEX IF NOT EXISTS idx_tasks_user ON tasks(user_id)`;
+console.log('[init-schema] (4/5) CREATE INDEX idx_tasks_user ... OK');
+
+await sql`CREATE INDEX IF NOT EXISTS idx_tags_user  ON tags(user_id)`;
+console.log('[init-schema] (5/5) CREATE INDEX idx_tags_user ... OK');
+
+// 执行后自检：三张表必须真实存在（防御执行路径静默失败）
+const tables = (await sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`) as Array<{ tablename: string }>;
+const names = new Set(tables.map((t) => t.tablename));
+for (const required of ['users', 'tags', 'tasks']) {
+	if (!names.has(required)) {
+		console.error(`[init-schema] 自检失败：表 ${required} 不存在`);
+		process.exit(1);
+	}
+}
+console.log('[init-schema] schema.sql 执行成功（全部 IF NOT EXISTS，可重复执行）');
+
+// 阶段 1 占位用户：tags/tasks 的 user_id 外键指向 users 表，
+// 本阶段 userId 恒为 'local'，映射到固定哨兵 UUID（幂等 upsert）。
+// 阶段 2 引入真实鉴权后，真实请求都会携带真实用户 UUID。
+const LOCAL_USER_ID = '00000000-0000-0000-0000-000000000001';
+await sql`
+	INSERT INTO users (id, username, password_hash)
+	VALUES (${LOCAL_USER_ID}, '__local__', '__no_auth__')
+	ON CONFLICT (id) DO NOTHING`;
+console.log(`[init-schema] 本地占位用户就绪：${LOCAL_USER_ID}`);
+console.log('[init-schema] 完成');
