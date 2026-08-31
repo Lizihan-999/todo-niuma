@@ -103,4 +103,16 @@ await sql`
 	VALUES (${LOCAL_USER_ID}, '__local__', '__no_auth__')
 	ON CONFLICT (id) DO NOTHING`;
 console.log(`[init-schema] 本地占位用户就绪：${LOCAL_USER_ID}`);
+
+// AI 升级一期预留：pgvector 扩展（二期 embed/相似检索用），幂等。
+// 同样走 tagged template（sql.unsafe() 在本环境静默不落库）；未写入 schema.sql，
+// 故不破坏上方表/索引数量的防漂移校验。
+await sql`CREATE EXTENSION IF NOT EXISTS vector`;
+const ext = (await sql`SELECT extname FROM pg_extension WHERE extname = 'vector'`) as Array<{ extname: string }>;
+if (ext.length === 0) {
+	console.error('[init-schema] 自检失败：vector 扩展不存在');
+	process.exit(1);
+}
+console.log('[init-schema] (extra) CREATE EXTENSION vector ... OK');
+
 console.log('[init-schema] 完成');

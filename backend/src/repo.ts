@@ -50,6 +50,9 @@ export interface TodoRepo {
 	updateTag(userId: string, tagId: string, fields: TagUpdateFields): Promise<UpdateTagOutcome>;
 	deleteTag(userId: string, tagId: string): Promise<boolean>;
 
+	// AI 一期批量入库：单仓储往返写入多行（调用方已完成逐条校验）
+	createTasks(userId: string, inputs: Task[]): Promise<Task[]>;
+
 	// 阶段 2 鉴权使用，本阶段先建好
 	findUserByUsername(username: string): Promise<StoredUser | null>;
 	createUser(username: string, passwordHash: string): Promise<StoredUser>;
@@ -117,6 +120,30 @@ export class PostgresRepo implements TodoRepo {
 				${task.createdAt}, ${task.updatedAt}
 			)`);
 		return task;
+	}
+
+	async createTasks(userId: string, inputs: Task[]): Promise<Task[]> {
+		if (inputs.length === 0) return [];
+		const pgUser = this.pgUserId(userId);
+		// 单语句多行 INSERT（一次往返）：不用 sql.unsafe()（该路径实测静默不落库），全部参数化。
+		// 用 unnest 展开平行数组；嵌套数组（uuid[][]）驱动会序列化成一维，
+		// 故把每行 tagIds 在 JS 侧拼成 '{id1,id2}' 数组字面量再 ::uuid[] 转型。
+		const ids = inputs.map((t) => t.id);
+		const titles = inputs.map((t) => t.title);
+		const descriptions = inputs.map((t) => t.description ?? null);
+		const priorities = inputs.map((t) => t.priority);
+		const dueDates = inputs.map((t) => t.dueDate ?? null);
+		const tagLiterals = inputs.map((t) => `{${t.tagIds.join(',')}}`);
+		const createdAt = new Date().toISOString();
+		const stamps = inputs.map(() => createdAt);
+		await withRetry((sql) => sql`
+			INSERT INTO tasks (id, user_id, title, description, completed, priority, due_date, tag_ids, created_at, updated_at)
+			SELECT u.id, ${pgUser}, u.title, u.description, false, u.priority, u.due_date, u.tag_ids::uuid[], u.created_at, u.created_at
+			FROM unnest(
+				${ids}::uuid[], ${titles}::text[], ${descriptions}::text[], ${priorities}::text[],
+				${dueDates}::text[], ${tagLiterals}::text[], ${stamps}::timestamptz[]
+			) AS u(id, title, description, priority, due_date, tag_ids, created_at)`);
+		return inputs;
 	}
 
 	async updateTask(userId: string, taskId: string, fields: TaskUpdateFields): Promise<Task | null> {
@@ -243,6 +270,13 @@ export class JsonRepo implements TodoRepo {
 		db.tasks.push(task);
 		await saveDb();
 		return task;
+	}
+
+	async createTasks(_userId: string, inputs: Task[]): Promise<Task[]> {
+		if (inputs.length === 0) return [];
+		db.tasks.push(...inputs);
+		await saveDb();
+		return inputs;
 	}
 
 	async updateTask(_userId: string, taskId: string, fields: TaskUpdateFields): Promise<Task | null> {

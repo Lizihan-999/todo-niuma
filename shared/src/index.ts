@@ -23,3 +23,6 @@ export type CompletedFilter = 'all' | 'active' | 'done';
 export interface AuthUser { id: string; username: string; }
 export interface LoginInput { username: string; password: string; }
 export interface RegisterInput { username: string; password: string; }
+
+// AI 升级一期：军师拆解产出的草稿任务（待用户确认批量入库）
+export interface AiDraftTask { title: string; description?: string; priority: Priority; dueDate?: string; }
