@@ -55,7 +55,8 @@ if (tableCount !== 3 || indexCount !== 2) {
  */
 await sql`CREATE TABLE IF NOT EXISTS users (
   id UUID PRIMARY KEY, username TEXT NOT NULL UNIQUE,
-  password_hash TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  password_hash TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  display_name TEXT, motto TEXT, avatar TEXT, dashscope_key_enc TEXT
 )`;
 console.log('[init-schema] (1/5) CREATE TABLE users ... OK');
 
@@ -114,5 +115,25 @@ if (ext.length === 0) {
 	process.exit(1);
 }
 console.log('[init-schema] (extra) CREATE EXTENSION vector ... OK');
+
+// 二期阶段 1：users 表新增个人信息 + 自带密钥列（对存量表幂等补列）。
+// 逐条写死为独立模板调用（防 prepared-statement 缓存；不用 sql.unsafe()）。
+await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT`;
+await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS motto TEXT`;
+await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar TEXT`;
+await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS dashscope_key_enc TEXT`;
+
+// 自检：4 列必须真实存在于 information_schema（防御执行路径静默失败）
+const cols = (await sql`
+	SELECT column_name FROM information_schema.columns
+	WHERE table_schema = 'public' AND table_name = 'users'`) as Array<{ column_name: string }>;
+const colNames = new Set(cols.map((c) => c.column_name));
+for (const required of ['display_name', 'motto', 'avatar', 'dashscope_key_enc']) {
+	if (!colNames.has(required)) {
+		console.error(`[init-schema] 自检失败：users 表缺少列 ${required}`);
+		process.exit(1);
+	}
+}
+console.log('[init-schema] (extra) users 个人信息/密钥 4 列 ... OK');
 
 console.log('[init-schema] 完成');

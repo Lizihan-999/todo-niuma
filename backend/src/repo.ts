@@ -20,6 +20,21 @@ export interface TaskUpdateFields {
 	tagIds?: string[];
 }
 
+/** 个人信息 PATCH 语义：键存在才更新，null 清除 */
+export interface ProfileUpdateFields {
+	displayName?: string | null;
+	motto?: string | null;
+	/** dataUrl 字符串（含前缀）；null 清除头像 */
+	avatar?: string | null;
+}
+
+/** getProfile 返回体：不含 avatar 本体（大图不进列表接口） */
+export interface ProfileView {
+	displayName: string | null;
+	motto: string | null;
+	hasAvatar: boolean;
+}
+
 export interface StoredUser {
 	id: string;
 	username: string;
@@ -56,6 +71,13 @@ export interface TodoRepo {
 	// 阶段 2 鉴权使用，本阶段先建好
 	findUserByUsername(username: string): Promise<StoredUser | null>;
 	createUser(username: string, passwordHash: string): Promise<StoredUser>;
+
+	// 二期阶段 1：个人信息 + 自带百炼 Key（密文）
+	getProfile(userId: string): Promise<ProfileView | null>;
+	getAvatar(userId: string): Promise<string | null>;
+	updateProfile(userId: string, fields: ProfileUpdateFields): Promise<ProfileView | null>;
+	getEncryptedAiKey(userId: string): Promise<string | null>;
+	setEncryptedAiKey(userId: string, enc: string | null): Promise<void>;
 }
 
 /* -------------------------------- Postgres -------------------------------- */
@@ -228,7 +250,10 @@ export class PostgresRepo implements TodoRepo {
 	}
 
 	async findUserByUsername(username: string): Promise<StoredUser | null> {
-		const rows = (await withRetry((sql) => sql`SELECT * FROM users WHERE username = ${username}`)) as Row[];
+		// 显式列清单：不带出 avatar / dashscope_key_enc（大字段与密文不进鉴权路径）
+		const rows = (await withRetry((sql) => sql`
+			SELECT id, username, password_hash, created_at
+			FROM users WHERE username = ${username}`)) as Row[];
 		if (rows.length === 0) return null;
 		const row = rows[0];
 		return {
@@ -244,7 +269,7 @@ export class PostgresRepo implements TodoRepo {
 		const rows = (await withRetry((sql) => sql`
 			INSERT INTO users (id, username, password_hash)
 			VALUES (${id}, ${username}, ${passwordHash})
-			RETURNING *`)) as Row[];
+			RETURNING id, username, password_hash, created_at`)) as Row[];
 		const row = rows[0];
 		return {
 			id: row.id as string,
@@ -253,14 +278,81 @@ export class PostgresRepo implements TodoRepo {
 			createdAt: new Date(row.created_at as string).toISOString(),
 		};
 	}
+
+	async getProfile(userId: string): Promise<ProfileView | null> {
+		const rows = (await withRetry((sql) => sql`
+			SELECT display_name, motto, avatar IS NOT NULL AS has_avatar
+			FROM users WHERE id = ${this.pgUserId(userId)}`)) as Row[];
+		if (rows.length === 0) return null;
+		const row = rows[0];
+		return {
+			displayName: (row.display_name as string | null) ?? null,
+			motto: (row.motto as string | null) ?? null,
+			hasAvatar: Boolean(row.has_avatar),
+		};
+	}
+
+	async getAvatar(userId: string): Promise<string | null> {
+		const rows = (await withRetry((sql) => sql`
+			SELECT avatar FROM users WHERE id = ${this.pgUserId(userId)}`)) as Row[];
+		if (rows.length === 0) return null;
+		return (rows[0].avatar as string | null) ?? null;
+	}
+
+	async updateProfile(userId: string, fields: ProfileUpdateFields): Promise<ProfileView | null> {
+		// 同 updateTask 模式：先取当前行，在 JS 侧按 PATCH 语义合并（键存在才更新，null 清除），再整体 UPDATE
+		const pgUser = this.pgUserId(userId);
+		const rows = (await withRetry((sql) => sql`
+			SELECT display_name, motto, avatar FROM users WHERE id = ${pgUser}`)) as Row[];
+		if (rows.length === 0) return null;
+		const row = rows[0];
+
+		const displayName = 'displayName' in fields
+			? fields.displayName ?? null
+			: ((row.display_name as string | null) ?? null);
+		const motto = 'motto' in fields
+			? fields.motto ?? null
+			: ((row.motto as string | null) ?? null);
+		const avatar = 'avatar' in fields
+			? fields.avatar ?? null
+			: ((row.avatar as string | null) ?? null);
+
+		await withRetry((sql) => sql`
+			UPDATE users SET display_name = ${displayName}, motto = ${motto}, avatar = ${avatar}
+			WHERE id = ${pgUser}`);
+		return { displayName, motto, hasAvatar: avatar !== null };
+	}
+
+	async getEncryptedAiKey(userId: string): Promise<string | null> {
+		const rows = (await withRetry((sql) => sql`
+			SELECT dashscope_key_enc FROM users WHERE id = ${this.pgUserId(userId)}`)) as Row[];
+		if (rows.length === 0) return null;
+		return (rows[0].dashscope_key_enc as string | null) ?? null;
+	}
+
+	async setEncryptedAiKey(userId: string, enc: string | null): Promise<void> {
+		await withRetry((sql) => sql`
+			UPDATE users SET dashscope_key_enc = ${enc} WHERE id = ${this.pgUserId(userId)}`);
+	}
 }
 
 /* ---------------------------------- JSON ---------------------------------- */
+
+/** JsonRepo 的个人信息内存结构（可选字段缺省不崩） */
+interface JsonProfile {
+	displayName?: string | null;
+	motto?: string | null;
+	avatar?: string | null;
+	dashscopeKeyEnc?: string | null;
+}
 
 /** 包装现有 store.ts 的内存 db + saveDb 落盘，userId 参数忽略（恒 'local'），行为与旧版完全一致 */
 export class JsonRepo implements TodoRepo {
 	/** 阶段 2 用户方法的内存占位（本阶段不会走 JsonRepo 鉴权） */
 	private users: StoredUser[] = [];
+
+	/** 个人信息 / 自带密钥的内存存储（不落盘，仅本地逃生门使用） */
+	private profiles = new Map<string, JsonProfile>();
 
 	async listTasks(_userId: string): Promise<Task[]> {
 		return [...db.tasks];
@@ -370,5 +462,41 @@ export class JsonRepo implements TodoRepo {
 		};
 		this.users.push(user);
 		return user;
+	}
+
+	async getProfile(userId: string): Promise<ProfileView | null> {
+		const p = this.profiles.get(userId) ?? {};
+		return {
+			displayName: p.displayName ?? null,
+			motto: p.motto ?? null,
+			hasAvatar: typeof p.avatar === 'string' && p.avatar !== '',
+		};
+	}
+
+	async getAvatar(userId: string): Promise<string | null> {
+		return this.profiles.get(userId)?.avatar ?? null;
+	}
+
+	async updateProfile(userId: string, fields: ProfileUpdateFields): Promise<ProfileView | null> {
+		const p = this.profiles.get(userId) ?? {};
+		if ('displayName' in fields) p.displayName = fields.displayName ?? null;
+		if ('motto' in fields) p.motto = fields.motto ?? null;
+		if ('avatar' in fields) p.avatar = fields.avatar ?? null;
+		this.profiles.set(userId, p);
+		return {
+			displayName: p.displayName ?? null,
+			motto: p.motto ?? null,
+			hasAvatar: typeof p.avatar === 'string' && p.avatar !== '',
+		};
+	}
+
+	async getEncryptedAiKey(userId: string): Promise<string | null> {
+		return this.profiles.get(userId)?.dashscopeKeyEnc ?? null;
+	}
+
+	async setEncryptedAiKey(userId: string, enc: string | null): Promise<void> {
+		const p = this.profiles.get(userId) ?? {};
+		p.dashscopeKeyEnc = enc;
+		this.profiles.set(userId, p);
 	}
 }
