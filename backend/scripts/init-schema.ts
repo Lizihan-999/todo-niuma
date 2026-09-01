@@ -30,7 +30,9 @@ const url =
 	process.env.DATABASE_URL_UNPOOLED ??
 	process.env.DATABASE_URL;
 if (!url) {
-	console.error('[init-schema] 未找到连接串（POSTGRES_URL_NON_POOLING / DATABASE_URL_UNPOOLED / DATABASE_URL）');
+	console.error(
+		'[init-schema] 未找到连接串（POSTGRES_URL_NON_POOLING / DATABASE_URL_UNPOOLED / DATABASE_URL）',
+	);
 	process.exit(1);
 }
 
@@ -40,8 +42,10 @@ const sql = neon(url);
 const ddl = fs.readFileSync(path.join(__dirname, '..', 'schema.sql'), 'utf8');
 const tableCount = (ddl.match(/CREATE TABLE IF NOT EXISTS/g) ?? []).length;
 const indexCount = (ddl.match(/CREATE INDEX IF NOT EXISTS/g) ?? []).length;
-if (tableCount !== 3 || indexCount !== 2) {
-	console.error(`[init-schema] schema.sql 结构变更（期望 3 表 + 2 索引，实际 ${tableCount} 表 + ${indexCount} 索引），请同步更新本脚本`);
+if (tableCount !== 4 || indexCount !== 3) {
+	console.error(
+		`[init-schema] schema.sql 结构变更（期望 4 表 + 3 索引，实际 ${tableCount} 表 + ${indexCount} 索引），请同步更新本脚本`,
+	);
 	process.exit(1);
 }
 
@@ -85,7 +89,9 @@ await sql`CREATE INDEX IF NOT EXISTS idx_tags_user  ON tags(user_id)`;
 console.log('[init-schema] (5/5) CREATE INDEX idx_tags_user ... OK');
 
 // 执行后自检：三张表必须真实存在（防御执行路径静默失败）
-const tables = (await sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`) as Array<{ tablename: string }>;
+const tables = (await sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`) as Array<{
+	tablename: string;
+}>;
 const names = new Set(tables.map((t) => t.tablename));
 for (const required of ['users', 'tags', 'tasks']) {
 	if (!names.has(required)) {
@@ -109,7 +115,9 @@ console.log(`[init-schema] 本地占位用户就绪：${LOCAL_USER_ID}`);
 // 同样走 tagged template（sql.unsafe() 在本环境静默不落库）；未写入 schema.sql，
 // 故不破坏上方表/索引数量的防漂移校验。
 await sql`CREATE EXTENSION IF NOT EXISTS vector`;
-const ext = (await sql`SELECT extname FROM pg_extension WHERE extname = 'vector'`) as Array<{ extname: string }>;
+const ext = (await sql`SELECT extname FROM pg_extension WHERE extname = 'vector'`) as Array<{
+	extname: string;
+}>;
 if (ext.length === 0) {
 	console.error('[init-schema] 自检失败：vector 扩展不存在');
 	process.exit(1);
@@ -135,5 +143,47 @@ for (const required of ['display_name', 'motto', 'avatar', 'dashscope_key_enc'])
 	}
 }
 console.log('[init-schema] (extra) users 个人信息/密钥 4 列 ... OK');
+
+// 三期阶段 1：个人知识库表（依赖上方 extra 段已建好的 vector 扩展）。
+// 逐条写死为独立模板调用（防 prepared-statement 缓存；不用 sql.unsafe()），与 schema.sql 一一对应。
+await sql`CREATE TABLE IF NOT EXISTS kb_items (
+  id UUID PRIMARY KEY,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT,
+  content TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('note','pdf','task','image')),
+  source_ref TEXT,
+  content_hash TEXT NOT NULL,
+  embedding vector(1024),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (user_id, content_hash)
+)`;
+console.log('[init-schema] (extra) CREATE TABLE kb_items ... OK');
+
+await sql`CREATE INDEX IF NOT EXISTS idx_kb_user ON kb_items(user_id)`;
+console.log('[init-schema] (extra) CREATE INDEX idx_kb_user ... OK');
+
+// 自检：表 / embedding 列 / 索引必须真实存在（防御执行路径静默失败），任一失败 exit(1)
+const kbTables =
+	(await sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'kb_items'`) as unknown[];
+if (kbTables.length === 0) {
+	console.error('[init-schema] 自检失败：表 kb_items 不存在');
+	process.exit(1);
+}
+const kbCols = (await sql`
+	SELECT column_name FROM information_schema.columns
+	WHERE table_schema = 'public' AND table_name = 'kb_items' AND column_name = 'embedding'`) as unknown[];
+if (kbCols.length === 0) {
+	console.error('[init-schema] 自检失败：kb_items 缺少 embedding 列');
+	process.exit(1);
+}
+const kbIdx = (await sql`
+	SELECT indexname FROM pg_indexes
+	WHERE schemaname = 'public' AND tablename = 'kb_items' AND indexname = 'idx_kb_user'`) as unknown[];
+if (kbIdx.length === 0) {
+	console.error('[init-schema] 自检失败：索引 idx_kb_user 不存在');
+	process.exit(1);
+}
+console.log('[init-schema] (extra) kb_items 自检（表/列/索引）... OK');
 
 console.log('[init-schema] 完成');
