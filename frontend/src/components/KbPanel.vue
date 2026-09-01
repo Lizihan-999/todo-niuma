@@ -4,6 +4,7 @@ import { onMounted, ref } from 'vue';
 import { ApiError, isUnauthorizedError } from '@/api/client';
 import { useKb } from '@/composables/useKb';
 import { useProfile } from '@/composables/useProfile';
+import { PdfExtractError, extractPdfChunks } from '@/utils/pdfExtract';
 
 import type { KbSource } from '@todo/shared';
 
@@ -18,7 +19,8 @@ const emit = defineEmits<{
 	'open-settings': [];
 }>();
 
-const { items, loading, error, fetch, create, remove } = useKb();
+const { items, loading, error, fetch, create, createBatch, remove } = useKb();
+
 
 
 /* ---------------- 402/钥匙错误分流：逐字复刻 AiPanel fail() 语义 ---------------- */
@@ -122,6 +124,47 @@ async function handleAddNote(): Promise<void> {
 	}
 }
 
+
+/* ---------------- PDF 导入（通道二） ---------------- */
+
+const pdfBusy = ref(false);
+const pdfStatus = ref('');
+
+/** 选文件 → 逐页提取（进度回显）→ 切块批量入库；扫描件/超页/坏文件梗式拒收 */
+async function handlePickPdf(event: Event): Promise<void> {
+	const input = event.target as HTMLInputElement;
+	const file = input.files?.[0];
+	input.value = ''; // 允许重复选同一个文件
+	if (!file || pdfBusy.value) return;
+	pdfBusy.value = true;
+	pdfStatus.value = `军师翻开《${file.name}》…`;
+	try {
+		const { chunks, emptyPages, truncated } = await extractPdfChunks(file, ({ page, totalPages }) => {
+			pdfStatus.value = `军师啃到第 ${page}/${totalPages} 页…`;
+		});
+		if (emptyPages.length > 0) {
+			emit('error', `第 ${emptyPages.join('、')} 页没抠出文字，已跳过 📄`);
+		}
+		pdfStatus.value = `抠出 ${chunks.length} 块，军师入库中…`;
+		const result = await createBatch(
+			chunks.map((content) => ({ content, source: 'pdf' as const, sourceRef: file.name })),
+		);
+		const dup = result.deduped > 0 ? `，${result.deduped} 块重复已跳过 😅` : '';
+		const cut = truncated ? '，超出 20 块的尾巴没入库 🫣' : '';
+		emit('error', `PDF 入库成功：${result.items.length} 块${dup}${cut} 📚`);
+		pdfStatus.value = '';
+	} catch (err) {
+		pdfStatus.value = '';
+		// 提取层的梗式拒收（扫描件/超页/坏文件）直接 toast，其余走统一分流
+		if (err instanceof PdfExtractError) {
+			emit('error', err.message);
+			return;
+		}
+		fail(err);
+	} finally {
+		pdfBusy.value = false;
+	}
+}
 /* ---------------- 条目列表 ---------------- */
 
 const sourceMeta: Record<KbSource, { label: string; cls: string }> = {
@@ -237,7 +280,22 @@ onMounted(() => {
 				</button>
 			</section>
 
-			<hr class="dashed-sep" />
+						<!-- PDF 导入（通道二） -->
+			<section class="kb-section kb-form">
+				<h3 class="section-title kb-form-title">搬个 PDF 📄</h3>
+				<label class="ai-pick" :class="{ busy: pdfBusy }">
+					<input
+						type="file"
+						accept="application/pdf"
+						hidden
+						:disabled="pdfBusy"
+						@change="handlePickPdf($event)"
+					/>
+					<span v-if="pdfStatus" class="kb-pdf-status">{{ pdfStatus }}</span>
+					<span v-else class="ai-pick-text">📄 点这里交 PDF（≤30 页，本地抠字，绝不上传）</span>
+				</label>
+			</section>
+<hr class="dashed-sep" />
 
 			<!-- 条目列表 -->
 			<section class="kb-section">

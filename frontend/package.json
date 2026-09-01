@@ -9,6 +9,7 @@
 		"preview": "vite preview"
 	},
 	"dependencies": {
+		"pdfjs-dist": "6.3.289",
 		"vue": "^3.5.16"
 	},
 	"devDependencies": {

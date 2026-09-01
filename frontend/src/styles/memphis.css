@@ -1958,3 +1958,14 @@ textarea.input {
 	opacity: 0.6;
 	word-break: break-all;
 }
+
+/* PDF 导入进度文案：小号灰字，跟在选文件按钮后 */
+.kb-pdf-status {
+	display: inline-block;
+	margin-top: 6px;
+	font-size: 12px;
+	font-weight: 700;
+	color: #6b6b6b;
+	line-height: 1.4;
+	word-break: break-all;
+}
