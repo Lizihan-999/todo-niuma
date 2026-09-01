@@ -1,7 +1,9 @@
 import type {
 	AiDraftTask,
+	AiKeyInfo,
 	AuthUser,
 	LoginInput,
+	ProfilePatch,
 	RegisterInput,
 	SortOrder,
 	Tag,
@@ -11,16 +13,20 @@ import type {
 	TaskCreateInput,
 	TaskSortKey,
 	TaskUpdateInput,
+	UserProfile,
 } from '@todo/shared';
 
 /** 后端错误统一为 { error: string } + 4xx，这里抛出携带该文案的错误 */
 export class ApiError extends Error {
 	readonly status: number;
+	/** 后端业务码（如 402 AI_KEY_REQUIRED / 400 AI_KEY_INVALID），无则 undefined */
+	readonly code?: string;
 
-	constructor(message: string, status: number) {
+	constructor(message: string, status: number, code?: string) {
 		super(message);
 		this.name = 'ApiError';
 		this.status = status;
+		this.code = code;
 	}
 
 	/** 401 = 未登录 / 登录失效，供上层触发回登录态 */
@@ -64,7 +70,10 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 			data !== null && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string'
 				? ((data as { error: string }).error as string)
 				: `请求翻车了（${res.status}）`;
-		throw new ApiError(message, res.status);
+		// 业务码（AI_KEY_REQUIRED / AI_KEY_INVALID 等）从响应体透传，供上层分流处理
+		const rawCode =
+			data !== null && typeof data === 'object' ? (data as { code?: unknown }).code : undefined;
+		throw new ApiError(message, res.status, typeof rawCode === 'string' ? rawCode : undefined);
 	}
 
 	return data as T;
@@ -224,5 +233,34 @@ export const aiApi = {
 			method: 'POST',
 			body: JSON.stringify(input),
 		});
+	},
+};
+
+/* ---------------- 二期：个人信息 + 自带军师密钥 ---------------- */
+
+export const profileApi = {
+	/** 个人信息 + 钥匙掩码；401 由调用方按登录失效处理 */
+	get(): Promise<UserProfile> {
+		return request<UserProfile>('/api/profile');
+	},
+
+	/** PATCH 语义：键存在才更新，显式 null 清除；后端回全量档案 */
+	update(patch: ProfilePatch): Promise<UserProfile> {
+		return request<UserProfile>('/api/profile', {
+			method: 'PATCH',
+			body: JSON.stringify(patch),
+		});
+	},
+
+	/** 配置/更换钥匙：后端实测后才 201，仅回掩码（400 无效/502 连不上/503 缺主密钥） */
+	setApiKey(key: string): Promise<AiKeyInfo> {
+		return request<AiKeyInfo>('/api/profile/api-key', {
+			method: 'PUT',
+			body: JSON.stringify({ key }),
+		});
+	},
+
+	deleteApiKey(): Promise<void> {
+		return request<void>('/api/profile/api-key', { method: 'DELETE' });
 	},
 };

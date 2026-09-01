@@ -1338,3 +1338,319 @@ textarea.input {
 	padding: 6px 8px;
 	font-size: 13px;
 }
+
+/* ---------------- 二期：顶栏工牌（头像 + 显示名 + 签名，点开设置中心） ---------------- */
+
+.user-chip {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	max-width: 280px;
+	padding: 4px 14px 4px 5px;
+	font: inherit;
+	color: var(--ink);
+	background: var(--green);
+	border: 3px solid var(--ink);
+	border-radius: 16px 6px 16px 6px;
+	box-shadow: 3px 3px 0 var(--ink);
+	cursor: pointer;
+	transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.user-chip:hover {
+	transform: translate(-1px, -1px);
+	box-shadow: 4px 4px 0 var(--ink);
+}
+
+.user-chip:active {
+	transform: translate(2px, 2px);
+	box-shadow: 1px 1px 0 var(--ink);
+}
+
+.user-avatar {
+	width: 40px;
+	height: 40px;
+	flex: none;
+	border-radius: 50%;
+	border: 2.5px solid var(--ink);
+	background: #fff;
+	object-fit: cover;
+}
+
+.user-avatar--ph {
+	display: grid;
+	place-items: center;
+	background: var(--yellow);
+	font-family: var(--font-display);
+	font-size: 20px;
+}
+
+.user-chip-text {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	min-width: 0;
+	line-height: 1.2;
+}
+
+.user-name {
+	max-width: 180px;
+	font-size: 14px;
+	font-weight: 900;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.user-motto {
+	max-width: 180px;
+	font-size: 11px;
+	font-weight: 700;
+	opacity: 0.75;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* ---------------- 二期：军师无钥匙引导卡 ---------------- */
+
+.ai-keyguide {
+	margin: 14px 18px 0;
+	padding: 14px;
+	background: var(--yellow);
+	border: 3px solid var(--ink);
+	border-radius: 16px 6px 16px 6px;
+	box-shadow: 4px 4px 0 var(--ink);
+	transform: rotate(-0.6deg);
+}
+
+.ai-keyguide-title {
+	margin: 0 0 6px;
+	font-family: var(--font-display);
+	font-size: 18px;
+	letter-spacing: 1px;
+}
+
+.ai-keyguide-text {
+	margin: 0 0 10px;
+	font-size: 12px;
+	font-weight: 700;
+	line-height: 1.6;
+}
+
+.ai-keyguide-input-row {
+	display: flex;
+	gap: 8px;
+}
+
+.ai-keyguide-input {
+	flex: 1;
+	min-width: 0;
+}
+
+.ai-keyguide-error {
+	margin: 8px 0 0;
+	font-size: 12px;
+	font-weight: 900;
+	color: var(--red);
+}
+
+.ai-keyguide-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-top: 10px;
+}
+
+/* ---------------- 二期：设置中心抽屉（叠在军师抽屉之上） ---------------- */
+
+.settings-mask {
+	position: fixed;
+	inset: 0;
+	z-index: 910;
+	background: rgba(0, 0, 0, 0.45);
+	background-image: radial-gradient(circle, rgba(255, 110, 199, 0.16) 2px, transparent 3px);
+	background-size: 90px 90px;
+	animation: ai-mask-in 0.18s ease;
+}
+
+.settings-panel {
+	position: fixed;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 911;
+	display: flex;
+	flex-direction: column;
+	width: min(420px, 100vw);
+	background: var(--paper);
+	border-left: 4px solid var(--ink);
+	box-shadow: -8px 0 0 rgba(0, 0, 0, 0.22);
+	animation: ai-panel-in 0.22s cubic-bezier(0.2, 1.2, 0.4, 1);
+}
+
+/* 880px 以下全宽抽屉 */
+@media (max-width: 880px) {
+	.settings-panel {
+		width: 100vw;
+		border-left: none;
+	}
+}
+
+.settings-panel-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 18px 18px 12px;
+	border-bottom: 3px solid var(--ink);
+	background: var(--pink);
+}
+
+.settings-title {
+	margin: 0;
+	font-family: var(--font-display);
+	font-size: 28px;
+	letter-spacing: 2px;
+	transform: rotate(-1.2deg);
+	text-shadow: 3px 3px 0 rgba(0, 0, 0, 0.18);
+}
+
+.settings-close {
+	background: var(--yellow);
+}
+
+.settings-close:hover {
+	background: var(--red);
+	color: #fff;
+}
+
+.settings-body {
+	flex: 1;
+	overflow-y: auto;
+	padding: 18px;
+}
+
+.settings-loading {
+	margin: 0 0 12px;
+	font-weight: 700;
+	opacity: 0.7;
+}
+
+.settings-section {
+	display: grid;
+	gap: 12px;
+	margin-bottom: 18px;
+}
+
+.settings-full {
+	width: 100%;
+}
+
+.settings-hint {
+	margin: 0;
+	font-size: 12px;
+	font-weight: 700;
+	opacity: 0.75;
+	line-height: 1.5;
+}
+
+.settings-avatar-row {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+}
+
+.settings-avatar-pick {
+	display: grid;
+	place-items: center;
+	width: 76px;
+	height: 76px;
+	flex: none;
+	padding: 0;
+	background-color: #fff;
+	background-size: cover;
+	background-position: center;
+	border: 3px solid var(--ink);
+	border-radius: 50%;
+	box-shadow: 3px 3px 0 var(--ink);
+	cursor: pointer;
+	transition: transform 0.12s ease;
+}
+
+.settings-avatar-pick:hover:not(:disabled) {
+	transform: rotate(-3deg);
+}
+
+.settings-avatar-pick:disabled {
+	opacity: 0.6;
+	cursor: wait;
+}
+
+.settings-avatar-placeholder {
+	font-family: var(--font-display);
+	font-size: 32px;
+}
+
+.settings-avatar-actions {
+	display: grid;
+	gap: 8px;
+	justify-items: start;
+}
+
+.settings-field {
+	display: grid;
+	gap: 5px;
+}
+
+.settings-label {
+	font-size: 12px;
+	font-weight: 900;
+}
+
+.settings-count {
+	justify-self: end;
+	font-size: 11px;
+	font-weight: 700;
+	opacity: 0.6;
+}
+
+.settings-count.over {
+	color: var(--red);
+	opacity: 1;
+}
+
+.settings-key-row {
+	display: flex;
+}
+
+.settings-key-badge {
+	background: var(--blue);
+	color: #fff;
+	font-size: 13px;
+}
+
+.settings-key-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+.settings-key-input-row {
+	display: flex;
+	gap: 8px;
+}
+
+.settings-key-input {
+	flex: 1;
+	min-width: 0;
+}
+
+.settings-key-result {
+	margin: 0;
+	font-size: 12px;
+	font-weight: 900;
+	color: var(--red);
+}

@@ -3,8 +3,9 @@ import { computed, onMounted, ref, watch } from 'vue';
 
 import type { Priority, Task } from '@todo/shared';
 
-import { aiApi, isUnauthorizedError } from '@/api/client';
+import { aiApi, ApiError, isUnauthorizedError } from '@/api/client';
 import { useAiDrafts } from '@/composables/useAiDrafts';
+import { useProfile } from '@/composables/useProfile';
 import { compressImage } from '@/utils/imageCompress';
 
 const props = defineProps<{
@@ -24,12 +25,61 @@ const emit = defineEmits<{
 	error: [message: string];
 	/** 401 登录失效：外层回登录态 */
 	unauthorized: [];
+	/** 引导卡「去设置中心」：外层打开设置抽屉 */
+	'open-settings': [];
 }>();
 
-/** 统一错误出口：401 透传给外层回登录态，其余走梗语 toast */
+/* ---------------- 无钥匙引导卡（二期：自带百炼 Key） ---------------- */
+
+const { profile, fetchProfile, setApiKey, markAiKeyMissing } = useProfile();
+
+/** 引导卡可见性：档案就绪且未配置钥匙；配置成功后自动消失 */
+const keyGuideVisible = computed(() => profile.value !== null && !profile.value.aiKey.configured);
+
+const guideKeyInput = ref('');
+const guideKeyVisible = ref(false);
+const guideKeySaving = ref(false);
+const guideKeyError = ref('');
+
+/** 引导卡内嵌保存：后端实测通过才生效，成功后 profile 更新 → 引导卡消失 */
+async function handleGuideSaveKey(): Promise<void> {
+	const key = guideKeyInput.value.trim();
+	if (!key) {
+		guideKeyError.value = '先贴上密钥，军师才能开工 🔑';
+		return;
+	}
+	guideKeySaving.value = true;
+	guideKeyError.value = '';
+	try {
+		await setApiKey(key);
+		guideKeyInput.value = '';
+	} catch (err) {
+		if (isUnauthorizedError(err)) {
+			emit('unauthorized');
+			return;
+		}
+		if (err instanceof ApiError && err.status === 400) guideKeyError.value = '密钥无效，去百炼控制台核对一下 🔍';
+		else if (err instanceof ApiError && err.status === 502) guideKeyError.value = '连不上百炼，稍后再试 🌪️';
+		else if (err instanceof ApiError && err.status === 503) guideKeyError.value = '服务端没配加密密钥，钥匙没处放 🔧';
+		else guideKeyError.value = err instanceof Error && err.message ? err.message : '钥匙交接翻车了 🫠';
+	} finally {
+		guideKeySaving.value = false;
+	}
+}
+
+/** 统一错误出口：401 回登录态；402/钥匙失效走引导/重配提示，其余梗语 toast */
 function fail(err: unknown): void {
 	if (isUnauthorizedError(err)) {
 		emit('unauthorized');
+		return;
+	}
+	if (err instanceof ApiError && err.code === 'AI_KEY_REQUIRED') {
+		// 402 无钥匙：切到引导卡，不弹无效报错（401 登录失效不会进这里）
+		markAiKeyMissing();
+		return;
+	}
+	if (err instanceof ApiError && err.code === 'AI_KEY_INVALID') {
+		emit('error', '密钥被上游拒了，已失效或欠费，请到设置中心重配 🔑');
 		return;
 	}
 	emit('error', err instanceof Error && err.message ? err.message : '军师翻车了，稍后再试 🫠');
@@ -56,6 +106,10 @@ function readStoredModels(): { text?: string; vision?: string } {
 }
 
 onMounted(async () => {
+	// 引导卡可见性依赖档案单例：打开面板时若档案未就绪补拉一次（失败不阻断军师，兜底靠 402 引导卡）
+	if (!profile.value) {
+		fetchProfile().catch(() => {});
+	}
 	try {
 		const catalog = await aiApi.models();
 		textOptions.value = catalog.text.options;
@@ -245,6 +299,48 @@ async function handleSubmitDrafts(): Promise<void> {
 				✕
 			</button>
 		</header>
+
+		<!-- 无钥匙引导卡：军师要你自己的钥匙；配置成功后自动消失 -->
+		<section v-if="keyGuideVisible" class="ai-keyguide">
+			<h3 class="ai-keyguide-title">军师要你自己的钥匙 🔑</h3>
+			<p class="ai-keyguide-text">
+				二期起军师拆解/识图/排班走你的百炼额度：贴上 sk- 密钥即时验证、加密存放，或去设置中心统一管理。
+			</p>
+			<div class="ai-keyguide-input-row">
+				<input
+					v-model="guideKeyInput"
+					class="input ai-keyguide-input"
+					:type="guideKeyVisible ? 'text' : 'password'"
+					maxlength="128"
+					placeholder="sk- 开头的百炼密钥"
+					autocomplete="off"
+					:disabled="guideKeySaving"
+					@keyup.enter="handleGuideSaveKey()"
+				/>
+				<button
+					class="icon-btn"
+					type="button"
+					:aria-label="guideKeyVisible ? '隐藏密钥' : '显示密钥'"
+					@click="guideKeyVisible = !guideKeyVisible"
+				>
+					{{ guideKeyVisible ? '🙈' : '👁️' }}
+				</button>
+			</div>
+			<p v-if="guideKeyError" class="ai-keyguide-error">{{ guideKeyError }}</p>
+			<div class="ai-keyguide-actions">
+				<button
+					class="btn btn--green"
+					type="button"
+					:disabled="guideKeySaving || !guideKeyInput.trim()"
+					@click="handleGuideSaveKey()"
+				>
+					{{ guideKeySaving ? '军师验钥匙中…' : '保存开工 🔍' }}
+				</button>
+				<button class="btn btn--mini btn--blue" type="button" @click="emit('open-settings')">
+					去设置中心 ⚙️
+				</button>
+			</div>
+		</section>
 
 		<div class="ai-models">
 			<label class="ai-model">

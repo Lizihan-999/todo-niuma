@@ -12,6 +12,7 @@ import TagManager from '@/components/TagManager.vue';
 import TaskForm from '@/components/TaskForm.vue';
 import TaskList from '@/components/TaskList.vue';
 import { useAuth } from '@/composables/useAuth';
+import { useProfile } from '@/composables/useProfile';
 import { useTags } from '@/composables/useTags';
 import { useTasks } from '@/composables/useTasks';
 import { completionQuotes, pickRandom, welcomeQuotes } from '@/data/quotes';
@@ -19,6 +20,8 @@ import { fireConfetti } from '@/utils/confetti';
 
 // 牛马军师面板：登录后才可能打开，懒加载拆出独立 chunk，不拖累首屏
 const AiPanel = defineAsyncComponent(() => import('@/components/AiPanel.vue'));
+// 设置中心同款懒加载：点徽章/引导跳转时才加载独立 chunk
+const SettingsPanel = defineAsyncComponent(() => import('@/components/SettingsPanel.vue'));
 
 const {
 	tasks,
@@ -53,9 +56,14 @@ const {
 
 const { user, checking, checkSession, logout, markLoggedOut } = useAuth();
 
+// 个人信息单例：顶栏徽章/设置中心/军师引导共享同一份档案与钥匙状态
+
+const { profile, avatarUrl, fetchProfile, reset: resetProfile } = useProfile();
+
 const completedFilter = ref<CompletedFilter>('all');
 const editing = ref<Task | null>(null);
 const showAiPanel = ref(false);
+const showSettings = ref(false);
 const toastMessage = ref('');
 const toastKey = ref(0);
 const bootError = ref('');
@@ -63,6 +71,11 @@ const bootError = ref('');
 const showOverdueBanner = computed(() => overdueCount.value > 0);
 
 const activeTag = computed(() => tags.value.find((t) => t.id === activeTagId.value));
+
+/* 顶栏徽章：档案优先，回落工号；头像无则首字符占位 */
+const headerName = computed(() => profile.value?.displayName?.trim() || user.value?.username || '');
+const headerMotto = computed(() => profile.value?.motto ?? '');
+const headerInitial = computed(() => user.value?.username?.[0] ?? '');
 
 function showToast(message: string): void {
 	toastMessage.value = message;
@@ -77,11 +90,13 @@ function showToast(message: string): void {
 function resetAllViews(): void {
 	resetTasks();
 	resetTags();
+	resetProfile();
 	completedFilter.value = 'all';
 	editing.value = null;
 	bootError.value = '';
-	// 账号切换/登出时同步关军师面板，避免跨账号残留草稿交互
+	// 账号切换/登出时同步关军师面板与设置中心，避免跨账号残留草稿交互/档案串号
 	showAiPanel.value = false;
+	showSettings.value = false;
 }
 
 function buildFilter(): { tagId?: string; completed?: boolean } {
@@ -95,10 +110,10 @@ async function refreshTasks(): Promise<void> {
 	await fetchTasks(buildFilter());
 }
 
-/** 首屏数据：标签与任务并行拉取；任一 401 → 回登录态 */
+/** 首屏数据：标签/任务/个人档案并行拉取；任一 401 → 回登录态 */
 async function boot(): Promise<void> {
 	bootError.value = '';
-	const results = await Promise.allSettled([fetchTags(), refreshTasks()]);
+	const results = await Promise.allSettled([fetchTags(), refreshTasks(), fetchProfile()]);
 	if (results.some((r) => r.status === 'rejected' && isUnauthorizedError(r.reason))) {
 		sessionExpired();
 		return;
@@ -333,7 +348,20 @@ async function handleRemoveTag(id: string): Promise<void> {
 				<div class="hero-top">
 					<h1 class="hero-title">牛马待办</h1>
 					<div class="user-box">
-						<span class="badge user-badge">🪪 {{ user?.username }}</span>
+						<button
+							class="user-chip"
+							type="button"
+							:aria-expanded="showSettings"
+							aria-label="打开设置中心"
+							@click="showSettings = true"
+						>
+							<img v-if="avatarUrl" class="user-avatar" :src="avatarUrl" alt="头像" />
+							<span v-else class="user-avatar user-avatar--ph" aria-hidden="true">{{ headerInitial }}</span>
+							<span class="user-chip-text">
+								<span class="user-name">{{ headerName }}</span>
+								<span v-if="headerMotto" class="user-motto">{{ headerMotto }}</span>
+							</span>
+						</button>
 						<button
 							class="btn btn--mini btn--blue"
 							type="button"
@@ -422,6 +450,16 @@ async function handleRemoveTag(id: string): Promise<void> {
 				@close="showAiPanel = false"
 				@imported="handleAiImported"
 				@apply-ranking="handleApplyRanking"
+				@error="showToast($event)"
+				@unauthorized="sessionExpired()"
+				@open-settings="showSettings = true"
+			/>
+
+			<!-- 设置中心：工牌信息 + 军师密钥，懒加载独立 chunk -->
+			<SettingsPanel
+				v-if="showSettings"
+				@close="showSettings = false"
+				@saved="showToast($event)"
 				@error="showToast($event)"
 				@unauthorized="sessionExpired()"
 			/>
