@@ -11,6 +11,7 @@ import OverdueBanner from '@/components/OverdueBanner.vue';
 import TagManager from '@/components/TagManager.vue';
 import TaskForm from '@/components/TaskForm.vue';
 import TaskList from '@/components/TaskList.vue';
+import { useAiDrafts } from '@/composables/useAiDrafts';
 import { useAuth } from '@/composables/useAuth';
 import { useProfile } from '@/composables/useProfile';
 import { useTags } from '@/composables/useTags';
@@ -63,6 +64,9 @@ const { user, checking, checkSession, logout, markLoggedOut } = useAuth();
 
 const { profile, avatarUrl, fetchProfile, markAiKeyMissing, reset: resetProfile } = useProfile();
 
+// 修复(p3)：军师草稿是模块级单例，账号切换/登出时统一清零，杜绝跨账号草稿泄漏
+const { clear: clearAiDrafts } = useAiDrafts();
+
 const completedFilter = ref<CompletedFilter>('all');
 const editing = ref<Task | null>(null);
 const showAiPanel = ref(false);
@@ -96,6 +100,8 @@ function resetAllViews(): void {
 	resetTasks();
 	resetTags();
 	resetProfile();
+	// 修复(p3)：军师草稿跨账号清零——上一账号的拆解草稿不得被下一账号上架
+	clearAiDrafts();
 	completedFilter.value = 'all';
 	editing.value = null;
 	bootError.value = '';

@@ -330,6 +330,8 @@ function applyRanking(): void {
 /* ---------------- 一键上架 ---------------- */
 
 async function handleSubmitDrafts(): Promise<void> {
+	// 修复(p3)：一键上架补钥匙锁——与三 Tab 主按钮同款 guardKey，未配钥匙只引导不发请求
+	if (guardKey()) return;
 	try {
 		const count = await submitChecked();
 		if (count > 0) {
@@ -576,7 +578,13 @@ async function handleSubmitDrafts(): Promise<void> {
 					</li>
 				</ul>
 
-				<button class="btn btn--green ai-full" type="button" :disabled="submitting" @click="handleSubmitDrafts()">
+				<button
+					class="btn btn--green ai-full"
+					:class="{ 'btn--keylocked': keyGuideVisible }"
+					type="button"
+					:disabled="submitting"
+					@click="handleSubmitDrafts()"
+				>
 					{{ submitting ? '军师搬运中…' : `一键上架（${submittable.length}）📦` }}
 				</button>
 			</section>
