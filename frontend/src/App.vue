@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue';
 
 import type { CompletedFilter, Task, TaskCreateInput, TaskSortKey } from '@todo/shared';
 
-import { isUnauthorizedError } from '@/api/client';
+import { ApiError, isUnauthorizedError, kbApi } from '@/api/client';
 import FilterBar from '@/components/FilterBar.vue';
 import LoginView from '@/components/LoginView.vue';
 import MemeToast from '@/components/MemeToast.vue';
@@ -61,7 +61,7 @@ const { user, checking, checkSession, logout, markLoggedOut } = useAuth();
 
 // 个人信息单例：顶栏徽章/设置中心/军师引导共享同一份档案与钥匙状态
 
-const { profile, avatarUrl, fetchProfile, reset: resetProfile } = useProfile();
+const { profile, avatarUrl, fetchProfile, markAiKeyMissing, reset: resetProfile } = useProfile();
 
 const completedFilter = ref<CompletedFilter>('all');
 const editing = ref<Task | null>(null);
@@ -266,6 +266,32 @@ async function handleRemove(task: Task): Promise<void> {
 	}
 }
 
+/** 三期·任务沉淀：完成态火种按钮把这条活送进知识库（fire-and-toast，不阻塞主流程） */
+async function handleSinkTask(task: Task): Promise<void> {
+	try {
+		await kbApi.create({
+			source: 'task',
+			title: task.title,
+			content: task.description ? `${task.title}\n${task.description}` : task.title,
+			sourceRef: task.id,
+		});
+		showToast('这活已沉淀进知识库，军师记小本本了 📚');
+	} catch (err) {
+		if (isUnauthorizedError(err)) {
+			sessionExpired();
+			return;
+		}
+		// 402 = 没钥匙：标记缺钥匙并引导去设置中心配
+		if (err instanceof ApiError && err.status === 402) {
+			markAiKeyMissing();
+			showToast('入库要先给军师一把钥匙 🔑 去设置中心配一下');
+			showSettings.value = true;
+			return;
+		}
+		showToast(err instanceof ApiError ? `沉淀失败：${err.message}` : '沉淀翻车了，稍后再试 🥲');
+	}
+}
+
 function handleSort(key: TaskSortKey): void {
 	void setSort(key).catch((err: unknown) => {
 		if (isUnauthorizedError(err)) sessionExpired();
@@ -448,6 +474,7 @@ async function handleRemoveTag(id: string): Promise<void> {
 						@toggle="handleToggle"
 						@edit="startEdit"
 						@remove="handleRemove"
+						@sink="handleSinkTask"
 					/>
 				</section>
 			</main>

@@ -15,6 +15,7 @@ const emit = defineEmits<{
 	(e: 'toggle', task: Task): void;
 	(e: 'edit', task: Task): void;
 	(e: 'remove', task: Task): void;
+	(e: 'sink', task: Task): void;
 }>();
 
 const overdue = computed(() => isOverdueTask(props.task));
@@ -59,6 +60,16 @@ const priorityMeta: Record<Task['priority'], { label: string; cls: string }> = {
 		</div>
 
 		<div class="task-actions">
+			<!-- 三期：完成态专属——把这条活沉淀进知识库（火种按钮，仅完成瞬间可见） -->
+			<button
+				v-if="task.completed"
+				class="icon-btn"
+				type="button"
+				title="沉淀到知识库"
+				@click="emit('sink', task)"
+			>
+				📚
+			</button>
 			<button class="icon-btn" type="button" title="编辑" @click="emit('edit', task)">
 				✏️
 			</button>

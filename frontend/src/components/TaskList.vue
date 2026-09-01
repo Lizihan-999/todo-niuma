@@ -17,6 +17,7 @@ const emit = defineEmits<{
 	(e: 'toggle', task: Task): void;
 	(e: 'edit', task: Task): void;
 	(e: 'remove', task: Task): void;
+	(e: 'sink', task: Task): void;
 }>();
 
 const sortOptions: { key: TaskSortKey; label: string }[] = [
@@ -60,6 +61,7 @@ const sortOptions: { key: TaskSortKey; label: string }[] = [
 				@toggle="(t) => emit('toggle', t)"
 				@edit="(t) => emit('edit', t)"
 				@remove="(t) => emit('remove', t)"
+				@sink="(t) => emit('sink', t)"
 			/>
 		</ul>
 	</section>
