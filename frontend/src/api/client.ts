@@ -2,6 +2,9 @@ import type {
 	AiDraftTask,
 	AiKeyInfo,
 	AuthUser,
+	KbCreateInput,
+	KbItem,
+	KbSource,
 	LoginInput,
 	ProfilePatch,
 	RegisterInput,
@@ -262,5 +265,43 @@ export const profileApi = {
 
 	deleteApiKey(): Promise<void> {
 		return request<void>('/api/profile/api-key', { method: 'DELETE' });
+	},
+};
+
+/* ---------------- 三期：个人知识库 ---------------- */
+/* 类型来自 @todo/shared（后端已同步，与三期契约逐字一致）：KbSource/KbItem/KbCreateInput */
+
+/** 批量入库结果：items 实际落库条目，deduped 被去重跳过的条数 */
+export interface KbBatchResult {
+	items: KbItem[];
+	deduped: number;
+}
+
+export const kbApi = {
+	/** 列表；带 q 走语义检索（后端检索失败降级关键词） */
+	async list(q?: string): Promise<KbItem[]> {
+		const qs = q ? `?q=${encodeURIComponent(q)}` : '';
+		const data = await request<{ items: KbItem[] }>(`/api/kb/items${qs}`);
+		return data.items;
+	},
+
+	/** 单条创建：409 内容重复；402 无钥匙（AI_KEY_REQUIRED）；400 校验或配额（>500 条） */
+	create(input: KbCreateInput): Promise<KbItem> {
+		return request<KbItem>('/api/kb/items', {
+			method: 'POST',
+			body: JSON.stringify(input),
+		});
+	},
+
+	/** 批量创建（≤20 条）：重复条目不入库由 deduped 告知；400 指明第几条 */
+	createBatch(items: KbCreateInput[]): Promise<KbBatchResult> {
+		return request<KbBatchResult>('/api/kb/items/batch', {
+			method: 'POST',
+			body: JSON.stringify({ items }),
+		});
+	},
+
+	remove(id: string): Promise<void> {
+		return request<void>(`/api/kb/items/${id}`, { method: 'DELETE' });
 	},
 };

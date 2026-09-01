@@ -22,6 +22,9 @@ import { fireConfetti } from '@/utils/confetti';
 const AiPanel = defineAsyncComponent(() => import('@/components/AiPanel.vue'));
 // 设置中心同款懒加载：点徽章/引导跳转时才加载独立 chunk
 const SettingsPanel = defineAsyncComponent(() => import('@/components/SettingsPanel.vue'));
+// 知识库：与军师/设置同款懒加载，独立 chunk，不拖首屏
+const KbPanel = defineAsyncComponent(() => import('@/components/KbPanel.vue'));
+
 
 const {
 	tasks,
@@ -64,6 +67,8 @@ const completedFilter = ref<CompletedFilter>('all');
 const editing = ref<Task | null>(null);
 const showAiPanel = ref(false);
 const showSettings = ref(false);
+const showKb = ref(false);
+
 const toastMessage = ref('');
 const toastKey = ref(0);
 const bootError = ref('');
@@ -97,6 +102,8 @@ function resetAllViews(): void {
 	// 账号切换/登出时同步关军师面板与设置中心，避免跨账号残留草稿交互/档案串号
 	showAiPanel.value = false;
 	showSettings.value = false;
+	showKb.value = false;
+
 }
 
 function buildFilter(): { tagId?: string; completed?: boolean } {
@@ -370,6 +377,14 @@ async function handleRemoveTag(id: string): Promise<void> {
 						>
 							牛马军师 🧠
 						</button>
+						<button
+							class="btn btn--mini btn--green"
+							type="button"
+							:aria-expanded="showKb"
+							@click="showKb = !showKb"
+						>
+							知识库 📚
+						</button>
 						<button class="btn btn--mini btn--pink" type="button" @click="handleLogout()">
 							下班打卡 🏃
 						</button>
@@ -462,6 +477,14 @@ async function handleRemoveTag(id: string): Promise<void> {
 				@saved="showToast($event)"
 				@error="showToast($event)"
 				@unauthorized="sessionExpired()"
+			/>
+			<!-- 知识库抽屉：与军师/设置同款懒加载独立 chunk -->
+			<KbPanel
+				v-if="showKb"
+				@close="showKb = false"
+				@error="showToast($event)"
+				@unauthorized="sessionExpired()"
+				@open-settings="showSettings = true"
 			/>
 		</template>
 	</div>

@@ -1694,3 +1694,267 @@ textarea.input {
 		transform: rotate(-0.6deg) translateX(4px);
 	}
 }
+
+/* ---------------- 三期：知识库抽屉（层级在军师之上、设置中心之下） ---------------- */
+
+.kb-mask {
+	position: fixed;
+	inset: 0;
+	z-index: 905;
+	background: rgba(0, 0, 0, 0.45);
+	background-image: radial-gradient(circle, rgba(0, 230, 118, 0.16) 2px, transparent 3px);
+	background-size: 90px 90px;
+	animation: ai-mask-in 0.18s ease;
+}
+
+.kb-panel {
+	position: fixed;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 906;
+	display: flex;
+	flex-direction: column;
+	width: min(400px, 100vw);
+	background: var(--paper);
+	border-left: 4px solid var(--ink);
+	box-shadow: -8px 0 0 rgba(0, 0, 0, 0.22);
+	animation: ai-panel-in 0.22s cubic-bezier(0.2, 1.2, 0.4, 1);
+}
+
+/* 880px 以下全宽抽屉 */
+@media (max-width: 880px) {
+	.kb-panel {
+		width: 100vw;
+		border-left: none;
+	}
+}
+
+.kb-panel-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 18px 18px 12px;
+	border-bottom: 3px solid var(--ink);
+	background: var(--green);
+}
+
+.kb-title {
+	margin: 0;
+	font-family: var(--font-display);
+	font-size: 28px;
+	letter-spacing: 2px;
+	transform: rotate(-1.2deg);
+	text-shadow: 3px 3px 0 rgba(0, 0, 0, 0.18);
+}
+
+.kb-close {
+	background: var(--yellow);
+}
+
+.kb-close:hover {
+	background: var(--red);
+	color: #fff;
+}
+
+.kb-body {
+	flex: 1;
+	overflow-y: auto;
+	padding: 16px 18px 26px;
+	display: grid;
+	gap: 16px;
+	align-content: start;
+}
+
+.kb-section {
+	display: grid;
+	gap: 12px;
+}
+
+.kb-full {
+	width: 100%;
+}
+
+/* ---------------- 三期：语义搜索 ---------------- */
+
+.kb-search-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+.kb-search-input {
+	flex: 1;
+	min-width: 150px;
+}
+
+/* ---------------- 三期：手动添加表单 ---------------- */
+
+.kb-form {
+	padding: 14px;
+	background: var(--card-bg);
+	border: 2.5px solid var(--ink);
+	border-radius: 12px 4px 12px 4px;
+	box-shadow: 3.5px 3.5px 0 var(--ink);
+}
+
+.kb-form-title {
+	margin: 0;
+	font-size: 19px;
+}
+
+.kb-field {
+	display: grid;
+	gap: 5px;
+}
+
+.kb-label {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	font-size: 12px;
+	font-weight: 900;
+}
+
+.kb-count {
+	font-size: 11px;
+	font-weight: 700;
+	opacity: 0.6;
+}
+
+.kb-count.over {
+	color: var(--red);
+	opacity: 1;
+}
+
+.kb-textarea {
+	min-height: 100px;
+	font-size: 14px;
+	resize: vertical;
+}
+
+.kb-field-error {
+	font-size: 12px;
+	font-weight: 900;
+	color: var(--red);
+}
+
+/* ---------------- 三期：条目列表 ---------------- */
+
+.kb-empty {
+	margin: 0;
+	padding: 14px;
+	text-align: center;
+	font-weight: 900;
+	background: #fff;
+	border: 3px dashed var(--ink);
+	border-radius: 12px 4px 12px 4px;
+	opacity: 0.8;
+}
+
+.kb-empty--err {
+	border-style: solid;
+	background: #fff0f0;
+	color: var(--red);
+	opacity: 1;
+	text-align: left;
+}
+
+.kb-list {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	display: grid;
+	gap: 12px;
+}
+
+.kb-card {
+	display: grid;
+	gap: 6px;
+	padding: 12px;
+	background: var(--card-bg);
+	border: 2.5px solid var(--ink);
+	border-radius: 10px 3px 10px 3px;
+	box-shadow: 3.5px 3.5px 0 var(--ink);
+	transition:
+		transform 0.12s ease,
+		box-shadow 0.12s ease;
+}
+
+.kb-card:hover {
+	transform: translate(-1px, -1px);
+	box-shadow: 5px 5px 0 var(--ink);
+}
+
+.kb-card-head {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.kb-time {
+	margin-left: auto;
+	font-size: 11px;
+	font-weight: 700;
+	opacity: 0.6;
+	white-space: nowrap;
+}
+
+.kb-del {
+	flex: none;
+}
+
+/* 来源徽章四色：笔记粉 / PDF 蓝 / 任务绿 / 识图黄 */
+.kb-src {
+	font-size: 12px;
+	padding: 2px 8px;
+}
+
+.kb-src--note {
+	background: var(--pink);
+	color: #fff;
+}
+
+.kb-src--pdf {
+	background: var(--blue);
+	color: #fff;
+}
+
+.kb-src--task {
+	background: var(--green);
+}
+
+.kb-src--image {
+	background: var(--yellow);
+}
+
+.kb-card-title {
+	margin: 0;
+	font-size: 15px;
+	font-weight: 900;
+	word-break: break-word;
+}
+
+.kb-card-content {
+	margin: 0;
+	font-size: 13px;
+	line-height: 1.6;
+	opacity: 0.85;
+	white-space: pre-wrap;
+	word-break: break-word;
+	/* 抽屉里不摊满长文：截 6 行，全文点进检索自然能看 */
+	display: -webkit-box;
+	-webkit-line-clamp: 6;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+
+.kb-card-ref {
+	margin: 0;
+	font-size: 11px;
+	font-weight: 700;
+	opacity: 0.6;
+	word-break: break-all;
+}
