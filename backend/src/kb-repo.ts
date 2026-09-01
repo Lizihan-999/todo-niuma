@@ -18,6 +18,17 @@ function isUniqueViolation(err: unknown): boolean {
 }
 
 /**
+ * 语义检索余弦距离上限（修复(p3) 缺陷②：只取 top-k 无距离下限时，
+ * 库内条目 ≤ k 会让任意无关查询全量召回）。
+ * 余弦距离 0=相同、2=相反；0.6 为保守截断：
+ * - 无关查询（如"明天去火星种土豆"搜周报条目）距离普遍 > 0.6，被挡在门外；
+ * - 语义相关但措辞松散的查询通常 < 0.6，不误杀。
+ * 调参方向：误杀明显 → 放宽至 0.7~0.8；无关召回仍多 → 收紧至 0.4~0.5。
+ * 该阈值同时服务 /api/kb/items?q= 语义搜索与 RAG 注入（ai/knowledge.ts），一处生效。
+ */
+const KB_DIST_MAX = 0.6;
+
+/**
  * 向量字面量：数值全部来自自家 embedding API，落库前再逐一校验有限数值；
  * 以 '$N::vector' 参数化方式进入 tagged template（不做任何字符串拼接注入）。
  */
@@ -133,7 +144,7 @@ export class KbRepo {
 		return rows.length > 0;
 	}
 
-	/** 语义检索 top-k：余弦距离 <=>，用户隔离在 SQL 层；跳过无向量条目 */
+	/** 语义检索 top-k：余弦距离 <=> 并按 KB_DIST_MAX 截断，用户隔离在 SQL 层；跳过无向量条目 */
 	async searchTopK(userId: string, queryVec: number[], k: number): Promise<KbItem[]> {
 		const literal = vectorLiteral(queryVec);
 		const rows = (await withRetry(
@@ -141,6 +152,7 @@ export class KbRepo {
 			SELECT id, title, content, source, source_ref, created_at
 			FROM kb_items
 			WHERE user_id = ${userId} AND embedding IS NOT NULL
+			AND (embedding <=> ${literal}::vector) < ${KB_DIST_MAX}
 			ORDER BY embedding <=> ${literal}::vector
 			LIMIT ${k}`,
 		)) as Row[];
