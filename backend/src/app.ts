@@ -4,6 +4,7 @@ import { requireAuth } from './auth.js';
 import { createHealthRouter } from './routes/health.js';
 import { createAiRouter } from './routes/ai.js';
 import { createAuthRouter } from './routes/auth.js';
+import { createChatRouter } from './routes/chat.js';
 import { createKbRouter } from './routes/kb.js';
 import { createProfileRouter } from './routes/profile.js';
 import { createTagsRouter } from './routes/tags.js';
@@ -39,6 +40,9 @@ export function createApp(repo: TodoRepo, repoKind: RepoKind = 'json'): express.
 
 	// 三期知识库路由：鉴权 + 1mb 解析（批量 20 条 × 2000 字），先于全局 100kb 解析
 	app.use('/api/kb', requireAuth, express.json({ limit: '1mb' }), createKbRouter(repo));
+
+	// 四期陪伴型 Agent 会话路由：鉴权 + 100kb 解析（仿 kb 挂载模式）
+	app.use('/api/chat', requireAuth, express.json({ limit: '100kb' }), createChatRouter(repo));
 
 	app.use(express.json({ limit: '100kb' }));
 
