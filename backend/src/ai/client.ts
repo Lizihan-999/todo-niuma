@@ -45,7 +45,10 @@ const RETRY_BACKOFF_MS = 1_000;
 function envList(name: string, fallback: string[]): string[] {
 	const raw = process.env[name];
 	if (!raw) return [...fallback];
-	const list = raw.split(',').map((s) => s.trim()).filter((s) => s !== '');
+	const list = raw
+		.split(',')
+		.map((s) => s.trim())
+		.filter((s) => s !== '');
 	return list.length > 0 ? list : [...fallback];
 }
 
@@ -146,7 +149,9 @@ async function callChat(
 				lastDetail = cause instanceof Error ? cause.message : String(cause);
 				continue;
 			}
-			const err: AiError = new Error(`军师迟迟不回话（超时或网络异常）：${lastDetail || String(cause)}`.slice(0, 200));
+			const err: AiError = new Error(
+				`军师迟迟不回话（超时或网络异常）：${lastDetail || String(cause)}`.slice(0, 200),
+			);
 			err.status = 504;
 			throw err;
 		}
@@ -169,13 +174,22 @@ async function callChat(
 }
 
 /** 文本对话（JSON 模式），apiKey 必填首参 */
-export async function chatJSON(apiKey: string, messages: ChatMessage[], opts: ChatOptions = {}): Promise<string> {
+export async function chatJSON(
+	apiKey: string,
+	messages: ChatMessage[],
+	opts: ChatOptions = {},
+): Promise<string> {
 	const full: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }, ...messages];
 	return callChat(apiKey, full, opts, getDefaultTextModel(), TEXT_TIMEOUT_MS, true);
 }
 
 /** 视觉对话：dataUrl 图片 + 文本提示，apiKey 必填首参 */
-export async function chatVision(apiKey: string, dataUrl: string, prompt: string, opts: ChatOptions = {}): Promise<string> {
+export async function chatVision(
+	apiKey: string,
+	dataUrl: string,
+	prompt: string,
+	opts: ChatOptions = {},
+): Promise<string> {
 	const messages: ChatMessage[] = [
 		{ role: 'system', content: SYSTEM_PROMPT },
 		{
@@ -189,9 +203,85 @@ export async function chatVision(apiKey: string, dataUrl: string, prompt: string
 	return callChat(apiKey, messages, opts, getDefaultVisionModel(), VISION_TIMEOUT_MS, true);
 }
 
-/** 二期锚点：向量化（pgvector 已在 schema 预留）。本期未实现。 */
-export async function embed(_texts: string[]): Promise<number[][]> {
-	const err: AiError = new Error('embed 尚未实现（二期锚点）');
-	err.status = 501;
-	throw err;
+/** 向量化调用超时 10 秒（比文本对话轻，短超时快失败） */
+export const EMBED_TIMEOUT_MS = 10_000;
+
+/** 上游批量硬限：单次最多 10 条，超出内部按 10 条分片串行再按原序合并 */
+const EMBED_BATCH_MAX = 10;
+
+/** 提取 OpenAI 兼容 /embeddings 响应的向量数组，按 index 排序（防上游乱序） */
+function extractEmbeddings(data: unknown): number[][] {
+	const list = (data as { data?: Array<{ index?: number; embedding?: number[] }> })?.data;
+	if (!Array.isArray(list)) return [];
+	return [...list]
+		.sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
+		.map((d) => (Array.isArray(d.embedding) ? d.embedding : []));
+}
+
+/** 单次 embeddings 调用：复刻 callChat 骨架（AbortSignal 超时 / 429·5xx 重试 1 次 / 401·403 拒钥 / 超时 504） */
+async function callEmbed(apiKey: string, texts: string[]): Promise<number[][]> {
+	const baseUrl = (process.env.DASHSCOPE_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
+	const model = process.env.AI_EMBED_MODEL ?? 'text-embedding-v4';
+	const body = { model, input: texts, dimensions: 1024 };
+
+	let lastStatus = 0;
+	let lastDetail = '';
+	for (let attempt = 0; attempt < 2; attempt += 1) {
+		if (attempt > 0) await sleep(RETRY_BACKOFF_MS);
+		let res: Response;
+		try {
+			res = await fetch(`${baseUrl}/embeddings`, {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					Authorization: `Bearer ${apiKey}`,
+				},
+				body: JSON.stringify(body),
+				signal: AbortSignal.timeout(EMBED_TIMEOUT_MS),
+			});
+		} catch (cause) {
+			// 超时/网络错误也走一次重试；仍失败则抛 504 语义
+			if (attempt === 0) {
+				lastStatus = 408;
+				lastDetail = cause instanceof Error ? cause.message : String(cause);
+				continue;
+			}
+			const err: AiError = new Error(
+				`军师向量化迷路了（超时或网络异常）：${lastDetail || String(cause)}`.slice(0, 200),
+			);
+			err.status = 504;
+			throw err;
+		}
+
+		if (!res.ok) {
+			lastStatus = res.status;
+			lastDetail = await res.text().catch(() => '');
+			// 401/403 是钥匙问题，重试无意义，直接抛 AI_KEY_INVALID
+			if (res.status === 401 || res.status === 403) throw invalidKeyError(lastDetail);
+			// 429/5xx 重试 1 次，其余状态直接抛
+			if ((res.status === 429 || res.status >= 500) && attempt === 0) continue;
+			throw upstreamError(res.status, lastDetail);
+		}
+
+		const data: unknown = await res.json().catch(() => null);
+		if (!data) throw upstreamError(res.status, '响应不是合法 JSON');
+		return extractEmbeddings(data);
+	}
+	throw upstreamError(lastStatus, lastDetail);
+}
+
+/**
+ * 三期向量化：apiKey 必填首参（用户自带钥匙，与 chat 同源）。
+ * 一次来超过 10 条时，内部按 10 条分片串行调用（上游批量硬限），按原序合并返回。
+ */
+export async function embed(apiKey: string, texts: string[]): Promise<number[][]> {
+	if (texts.length > EMBED_BATCH_MAX) {
+		const merged: number[][] = [];
+		for (let start = 0; start < texts.length; start += EMBED_BATCH_MAX) {
+			const part = await callEmbed(apiKey, texts.slice(start, start + EMBED_BATCH_MAX));
+			merged.push(...part);
+		}
+		return merged;
+	}
+	return callEmbed(apiKey, texts);
 }

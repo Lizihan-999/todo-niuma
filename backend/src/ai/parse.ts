@@ -5,6 +5,8 @@ export interface ParseDraftsResult {
 	items: AiDraftTask[];
 	/** 被丢弃条目的索引与原因（供前端军师碎碎念） */
 	dropped: Array<{ index: number; reason: string }>;
+	/** 图片识别原文透传（仅识图契约输出；非字符串则省略） */
+	readText?: string;
 }
 
 export interface RankEntry {
@@ -64,13 +66,15 @@ export function extractJSON(raw: unknown): Record<string, unknown> | null {
  * description 非字符串时静默剔除该字段。
  */
 export function parseDrafts(raw: string): ParseDraftsResult {
-	const items: AiDraftTask[] = [];
-	const dropped: Array<{ index: number; reason: string }> = [];
+	const result: ParseDraftsResult = { items: [], dropped: [] };
+	const { items, dropped } = result;
 
 	const obj = extractJSON(raw);
+	// readText 加性透传：非字符串一律省略（文本拆解契约不输出该字段）
+	if (typeof obj?.readText === 'string') result.readText = obj.readText;
 	const rawItems = obj?.items;
 	if (!Array.isArray(rawItems)) {
-		return { items, dropped };
+		return result;
 	}
 
 	rawItems.forEach((entry: unknown, index: number) => {
@@ -108,7 +112,7 @@ export function parseDrafts(raw: string): ParseDraftsResult {
 		items.push(item);
 	});
 
-	return { items, dropped };
+	return result;
 }
 
 /** 排班结果容错解析：过滤不存在的/重复的 id，reason 兜底空串截断 */

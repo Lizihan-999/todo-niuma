@@ -96,7 +96,9 @@ export function createAiRouter(repo: TodoRepo): Router {
 			return;
 		}
 		if (body.text.length > PARSE_TEXT_MAX_LENGTH) {
-			res.status(400).json({ error: `text 太长了，${PARSE_TEXT_MAX_LENGTH} 字以内，军师读不完` });
+			res.status(400).json({
+				error: `text 太长了，${PARSE_TEXT_MAX_LENGTH} 字以内，军师读不完`,
+			});
 			return;
 		}
 		const modelError = checkModel(body, getTextModelOptions());
@@ -128,7 +130,9 @@ export function createAiRouter(repo: TodoRepo): Router {
 			typeof image !== 'string' ||
 			!IMAGE_DATA_URL_PREFIXES.some((prefix) => image.startsWith(prefix))
 		) {
-			res.status(400).json({ error: 'image 必须是 data:image/jpeg;base64, 或 data:image/png;base64, 开头的图' });
+			res.status(400).json({
+				error: 'image 必须是 data:image/jpeg;base64, 或 data:image/png;base64, 开头的图',
+			});
 			return;
 		}
 		const modelError = checkModel(body, getVisionModelOptions());
@@ -142,8 +146,13 @@ export function createAiRouter(repo: TodoRepo): Router {
 			const raw = await chatVision(apiKey, image, buildParseImagePrompt(), {
 				model: body.model as string | undefined,
 			});
-			const { items, dropped } = parseDrafts(raw);
-			res.json({ items, reply: extractReply(raw), dropped });
+			const { items, dropped, readText } = parseDrafts(raw);
+			res.json({
+				items,
+				reply: extractReply(raw),
+				dropped,
+				...(readText ? { readText } : {}),
+			});
 		} catch (err) {
 			next(err);
 		}

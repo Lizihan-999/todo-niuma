@@ -10,7 +10,7 @@ const STRATEGIST_PERSONA = [
 /** 拆解输出契约（文本/图片共用） */
 const DRAFT_CONTRACT = [
 	'输出契约（必须且只能输出一个合法 JSON 对象，禁止任何额外文字、注释或 markdown 围栏）：',
-	'{"reply":"军师一句梗式点评，≤40字","items":[{"title":"≤80字的任务标题","description":"可选补充，≤200字，可省略该字段","priority":"low|medium|high","dueDate":"YYYY-MM-DD，可省略该字段"}]}',
+	'{"reply":"军师一句梗式点评，≤40字","items":[{"title":"≤80字的任务标题","description":"可选补充，≤200字，可省略该字段","priority":"low|medium|high","dueDate":"YYYY-MM-DD，可省略该字段"}],"readText":"图片中识别出的原文，仅识图时输出，否则省略该字段"}',
 	'规则：',
 	'1. title 必须是动词开头、可执行的一件事；一句话里有多件事就拆成多个 item。',
 	'2. priority 按紧迫/重要程度判断：死线近或后果严重=high，常规=medium，随手可做=low。',

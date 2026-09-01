@@ -4,6 +4,7 @@ import { requireAuth } from './auth.js';
 import { createHealthRouter } from './routes/health.js';
 import { createAiRouter } from './routes/ai.js';
 import { createAuthRouter } from './routes/auth.js';
+import { createKbRouter } from './routes/kb.js';
 import { createProfileRouter } from './routes/profile.js';
 import { createTagsRouter } from './routes/tags.js';
 import { createTasksRouter } from './routes/tasks.js';
@@ -29,7 +30,15 @@ export function createApp(repo: TodoRepo, repoKind: RepoKind = 'json'): express.
 	app.use('/api/ai', requireAuth, express.json({ limit: '4mb' }), createAiRouter(repo));
 
 	// 个人信息路由：鉴权 + 512kb 解析（头像 dataUrl ≤200000 字符），同样先于全局 100kb 解析
-	app.use('/api/profile', requireAuth, express.json({ limit: '512kb' }), createProfileRouter(repo));
+	app.use(
+		'/api/profile',
+		requireAuth,
+		express.json({ limit: '512kb' }),
+		createProfileRouter(repo),
+	);
+
+	// 三期知识库路由：鉴权 + 1mb 解析（批量 20 条 × 2000 字），先于全局 100kb 解析
+	app.use('/api/kb', requireAuth, express.json({ limit: '1mb' }), createKbRouter(repo));
 
 	app.use(express.json({ limit: '100kb' }));
 
@@ -69,7 +78,9 @@ function createRefuseRepo(): TodoRepo {
 			// 兼容 await / 类型探测，其余属性一律返回抛错方法
 			if (prop === 'then' || typeof prop === 'symbol') return undefined;
 			return () => {
-				const err: ApiError = new Error('云库未配置，服务暂不可用（database not configured）');
+				const err: ApiError = new Error(
+					'云库未配置，服务暂不可用（database not configured）',
+				);
 				err.status = 503;
 				throw err;
 			};
@@ -98,7 +109,9 @@ function createDefaultRepo(): { repo: TodoRepo; kind: RepoKind } {
 		return { repo: new PostgresRepo(), kind: 'postgres' };
 	}
 	if (process.env.REPO_MODE === 'postgres' || isProductionRuntime()) {
-		console.error('[app] 未找到云库连接串（DATABASE_URL/POSTGRES_URL_NON_POOLING/DATABASE_URL_UNPOOLED），生产环境拒绝回退本地存储');
+		console.error(
+			'[app] 未找到云库连接串（DATABASE_URL/POSTGRES_URL_NON_POOLING/DATABASE_URL_UNPOOLED），生产环境拒绝回退本地存储',
+		);
 		return { repo: createRefuseRepo(), kind: 'none' };
 	}
 	return { repo: new JsonRepo(), kind: 'json' };
