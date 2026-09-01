@@ -177,6 +177,20 @@ if (kbCols.length === 0) {
 	console.error('[init-schema] 自检失败：kb_items 缺少 embedding 列');
 	process.exit(1);
 }
+// 自检：向量维度必须是 1024（与 embed 请求 dimensions / kb-repo 落库字面量一致）。
+// 纯查询语句：不含 CREATE TABLE / CREATE INDEX 字样，不干扰上方防漂移计数；照例不用 sql.unsafe()。
+const embTypes = (await sql`
+	SELECT format_type(atttypid, atttypmod) AS embedding_type
+	FROM pg_attribute
+	WHERE attrelid = 'kb_items'::regclass AND attname = 'embedding'`) as Array<{
+	embedding_type: string;
+}>;
+if (embTypes.length === 0 || embTypes[0].embedding_type !== 'vector(1024)') {
+	console.error(
+		`[init-schema] 自检失败：kb_items.embedding 类型为 ${embTypes[0]?.embedding_type ?? '（无）'}，期望 vector(1024)`,
+	);
+	process.exit(1);
+}
 const kbIdx = (await sql`
 	SELECT indexname FROM pg_indexes
 	WHERE schemaname = 'public' AND tablename = 'kb_items' AND indexname = 'idx_kb_user'`) as unknown[];
@@ -184,6 +198,6 @@ if (kbIdx.length === 0) {
 	console.error('[init-schema] 自检失败：索引 idx_kb_user 不存在');
 	process.exit(1);
 }
-console.log('[init-schema] (extra) kb_items 自检（表/列/索引）... OK');
+console.log('[init-schema] (extra) kb_items 自检（表/列/维度/索引）... OK');
 
 console.log('[init-schema] 完成');
