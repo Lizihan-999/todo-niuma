@@ -42,9 +42,9 @@ const sql = neon(url);
 const ddl = fs.readFileSync(path.join(__dirname, '..', 'schema.sql'), 'utf8');
 const tableCount = (ddl.match(/CREATE TABLE IF NOT EXISTS/g) ?? []).length;
 const indexCount = (ddl.match(/CREATE INDEX IF NOT EXISTS/g) ?? []).length;
-if (tableCount !== 4 || indexCount !== 3) {
+if (tableCount !== 7 || indexCount !== 6) {
 	console.error(
-		`[init-schema] schema.sql 结构变更（期望 4 表 + 3 索引，实际 ${tableCount} 表 + ${indexCount} 索引），请同步更新本脚本`,
+		`[init-schema] schema.sql 结构变更（期望 7 表 + 6 索引，实际 ${tableCount} 表 + ${indexCount} 索引），请同步更新本脚本`,
 	);
 	process.exit(1);
 }
@@ -88,7 +88,7 @@ console.log('[init-schema] (4/5) CREATE INDEX idx_tasks_user ... OK');
 await sql`CREATE INDEX IF NOT EXISTS idx_tags_user  ON tags(user_id)`;
 console.log('[init-schema] (5/5) CREATE INDEX idx_tags_user ... OK');
 
-// 执行后自检：三张表必须真实存在（防御执行路径静默失败）
+// 执行后自检：全部业务表必须真实存在（防御执行路径静默失败；三期 kb_items / 四期三表在下方各段建好后再逐一自检）
 const tables = (await sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`) as Array<{
 	tablename: string;
 }>;
@@ -199,5 +199,141 @@ if (kbIdx.length === 0) {
 	process.exit(1);
 }
 console.log('[init-schema] (extra) kb_items 自检（表/列/维度/索引）... OK');
+
+// 四期阶段 1：陪伴型 Agent——会话 / 消息 / 用户记忆（依赖上方 extra 段已建好的 vector 扩展）。
+// 逐条写死为独立模板调用（防 prepared-statement 缓存；不用 sql.unsafe()），与 schema.sql 一一对应。
+await sql`CREATE TABLE IF NOT EXISTS chat_sessions (
+  id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title TEXT, summary TEXT, msg_count INT NOT NULL DEFAULT 0,
+  last_active_at TIMESTAMPTZ NOT NULL DEFAULT now()
+)`;
+console.log('[init-schema] (extra) CREATE TABLE chat_sessions ... OK');
+
+await sql`CREATE INDEX IF NOT EXISTS idx_chat_sessions_user ON chat_sessions(user_id, last_active_at DESC)`;
+console.log('[init-schema] (extra) CREATE INDEX idx_chat_sessions_user ... OK');
+
+await sql`CREATE TABLE IF NOT EXISTS chat_messages (
+  id UUID PRIMARY KEY, session_id UUID NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('user','assistant','tool')),
+  content TEXT NOT NULL, tool_calls JSONB,
+  tokens_in INT, tokens_out INT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+)`;
+console.log('[init-schema] (extra) CREATE TABLE chat_messages ... OK');
+
+await sql`CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, created_at)`;
+console.log('[init-schema] (extra) CREATE INDEX idx_chat_messages_session ... OK');
+
+await sql`CREATE TABLE IF NOT EXISTS user_memories (
+  id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('fact','preference','observation','recap')),
+  content TEXT NOT NULL, content_hash TEXT NOT NULL,
+  embedding vector(1024), confidence REAL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (user_id, content_hash)
+)`;
+console.log('[init-schema] (extra) CREATE TABLE user_memories ... OK');
+
+await sql`CREATE INDEX IF NOT EXISTS idx_user_memories_user ON user_memories(user_id)`;
+console.log('[init-schema] (extra) CREATE INDEX idx_user_memories_user ... OK');
+
+// users 表补列：最近被关怀时间（存量表幂等补列，与二期补列段同款做法）。
+await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_care_at TIMESTAMPTZ`;
+
+// 四期自检：7 表 / 新表关键列 / 6 索引 / 记忆向量维度 / users.last_care_at 必须真实存在，任一失败 exit(1)
+const p4Tables = (await sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`) as Array<{
+	tablename: string;
+}>;
+const p4Names = new Set(p4Tables.map((t) => t.tablename));
+for (const required of [
+	'users',
+	'tags',
+	'tasks',
+	'kb_items',
+	'chat_sessions',
+	'chat_messages',
+	'user_memories',
+]) {
+	if (!p4Names.has(required)) {
+		console.error(`[init-schema] 自检失败：表 ${required} 不存在（期望 7 表）`);
+		process.exit(1);
+	}
+}
+// 纯查询语句：不含 CREATE TABLE / CREATE INDEX 字样，不干扰上方防漂移计数；照例不用 sql.unsafe()。
+const p4Idx = (await sql`
+	SELECT indexname FROM pg_indexes
+	WHERE schemaname = 'public' AND indexname IN (
+		'idx_tasks_user', 'idx_tags_user', 'idx_kb_user',
+		'idx_chat_sessions_user', 'idx_chat_messages_session', 'idx_user_memories_user'
+	)`) as Array<{ indexname: string }>;
+const p4IdxNames = new Set(p4Idx.map((i) => i.indexname));
+for (const required of [
+	'idx_tasks_user',
+	'idx_tags_user',
+	'idx_kb_user',
+	'idx_chat_sessions_user',
+	'idx_chat_messages_session',
+	'idx_user_memories_user',
+]) {
+	if (!p4IdxNames.has(required)) {
+		console.error(`[init-schema] 自检失败：索引 ${required} 不存在（期望 6 索引）`);
+		process.exit(1);
+	}
+}
+const p4Cols = (await sql`
+	SELECT table_name, column_name FROM information_schema.columns
+	WHERE table_schema = 'public' AND (
+		(table_name = 'chat_sessions' AND column_name IN ('id','user_id','title','summary','msg_count','last_active_at'))
+		OR (table_name = 'chat_messages' AND column_name IN ('id','session_id','role','content','tool_calls','tokens_in','tokens_out','created_at'))
+		OR (table_name = 'user_memories' AND column_name IN ('id','user_id','kind','content','content_hash','embedding','confidence','created_at'))
+		OR (table_name = 'users' AND column_name = 'last_care_at')
+	)`) as Array<{ table_name: string; column_name: string }>;
+const p4ColKeys = new Set(p4Cols.map((c) => `${c.table_name}.${c.column_name}`));
+for (const required of [
+	'chat_sessions.id',
+	'chat_sessions.user_id',
+	'chat_sessions.title',
+	'chat_sessions.summary',
+	'chat_sessions.msg_count',
+	'chat_sessions.last_active_at',
+	'chat_messages.id',
+	'chat_messages.session_id',
+	'chat_messages.role',
+	'chat_messages.content',
+	'chat_messages.tool_calls',
+	'chat_messages.tokens_in',
+	'chat_messages.tokens_out',
+	'chat_messages.created_at',
+	'user_memories.id',
+	'user_memories.user_id',
+	'user_memories.kind',
+	'user_memories.content',
+	'user_memories.content_hash',
+	'user_memories.embedding',
+	'user_memories.confidence',
+	'user_memories.created_at',
+	'users.last_care_at',
+]) {
+	if (!p4ColKeys.has(required)) {
+		console.error(`[init-schema] 自检失败：缺少列 ${required}`);
+		process.exit(1);
+	}
+}
+// 记忆向量维度必须与 kb 一致（embed dimensions / memory-repo 落库字面量）
+const memEmbTypes = (await sql`
+	SELECT format_type(atttypid, atttypmod) AS embedding_type
+	FROM pg_attribute
+	WHERE attrelid = 'user_memories'::regclass AND attname = 'embedding'`) as Array<{
+	embedding_type: string;
+}>;
+if (memEmbTypes.length === 0 || memEmbTypes[0].embedding_type !== 'vector(1024)') {
+	console.error(
+		`[init-schema] 自检失败：user_memories.embedding 类型为 ${memEmbTypes[0]?.embedding_type ?? '（无）'}，期望 vector(1024)`,
+	);
+	process.exit(1);
+}
+console.log(
+	'[init-schema] (extra) 四期自检（7 表 / 关键列 / 6 索引 / vector(1024) / last_care_at）... OK',
+);
 
 console.log('[init-schema] 完成');
