@@ -7,15 +7,25 @@ const STRATEGIST_PERSONA = [
 	'语言风格：中文，短促有力，允许一本正经地玩梗，但绝不影响输出的结构化与准确性。',
 ].join('\n');
 
-/** 拆解输出契约（文本/图片共用） */
+/**
+ * 拆解输出契约（文本/图片共用）。
+ * 修复(p3)：readText 是纯识图字段，已从本共享契约移除（此前文本拆解/排班提示词也带着它，
+ * 破坏二期「非识图场景提示词逐字节兼容」验收线）；现仅在 buildParseImagePrompt 里追加。
+ */
 const DRAFT_CONTRACT = [
 	'输出契约（必须且只能输出一个合法 JSON 对象，禁止任何额外文字、注释或 markdown 围栏）：',
-	'{"reply":"军师一句梗式点评，≤40字","items":[{"title":"≤80字的任务标题","description":"可选补充，≤200字，可省略该字段","priority":"low|medium|high","dueDate":"YYYY-MM-DD，可省略该字段"}],"readText":"图片中识别出的原文，仅识图时输出，否则省略该字段"}',
+	'{"reply":"军师一句梗式点评，≤40字","items":[{"title":"≤80字的任务标题","description":"可选补充，≤200字，可省略该字段","priority":"low|medium|high","dueDate":"YYYY-MM-DD，可省略该字段"}]}',
 	'规则：',
 	'1. title 必须是动词开头、可执行的一件事；一句话里有多件事就拆成多个 item。',
 	'2. priority 按紧迫/重要程度判断：死线近或后果严重=high，常规=medium，随手可做=low。',
 	'3. 相对日期必须换算成基于"今天"的真实 YYYY-MM-DD，换算锚点："明天"=今天日期+1 天，"后天"=+2 天，"下周X"=下一个星期X；推不出来就省略 dueDate，绝不编造。',
 	'4. 没有任何可拆任务时，items 给空数组 []，reply 照常点评。',
+].join('\n');
+
+/** 识图专用契约补充：readText 为上述契约对象的可选字段（整体仍是单个对象数组形态） */
+const READ_TEXT_CONTRACT = [
+	'识图附加字段（并入上方同一个输出对象，其余契约不变）：',
+	'对象里可再加可选字段 "readText":"图片中识别出的原文全文；识别不出文字就省略该字段"。',
 ].join('\n');
 
 /**
@@ -48,7 +58,7 @@ export function buildParseTextPrompt(text: string, kbContext?: string): string {
 	].join('\n\n');
 }
 
-/** 识图拆解提示词（图片以 image_url 传入，提示词只讲规则） */
+/** 识图拆解提示词（图片以 image_url 传入，提示词只讲规则）；readText 字段说明仅在此追加 */
 export function buildParseImagePrompt(): string {
 	return [
 		STRATEGIST_PERSONA,
@@ -56,6 +66,7 @@ export function buildParseImagePrompt(): string {
 		'任务：主人发来一张图片（可能是手写便签、聊天截图、板书或清单），识别其中文字与语义，拆解成待办清单。',
 		'若图片里没有任何可识别的任务信息，items 给空数组 []，reply 梗式说明看不出来。',
 		DRAFT_CONTRACT,
+		READ_TEXT_CONTRACT,
 	].join('\n\n');
 }
 

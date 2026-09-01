@@ -115,24 +115,48 @@ export class KbRepo {
 	}
 
 	/**
-	 * 批量写入（≤20 条，路由层已逐条校验并算好配额）：逐条循环以精确跳过唯一冲突条目。
-	 * 返回实际落库条目（原序）与因内容重复被跳过的条数。
+	 * 批量写入（≤20 条，路由层已逐条校验并算好配额）。
+	 * 修复(p3) 原子性：单语句多值 INSERT + ON CONFLICT DO NOTHING 一次提交，
+	 * 替代原逐条循环（中段非 23505 错误会让前几条已提交却整体返回 500，客户端不知部分结果）。
+	 * 冲突/重复条目由「输入条数 − RETURNING 条数」得出；结果按 content_hash 回映射保持输入原序。
+	 * 向量字面量沿用既有 vectorLiteral 走 '$N::vector' 参数化，全程无字符串拼接。
 	 */
 	async createBatch(
 		userId: string,
 		inputs: KbInsertInput[],
 	): Promise<{ items: KbItem[]; deduped: number }> {
-		const items: KbItem[] = [];
-		let deduped = 0;
-		for (const input of inputs) {
-			const outcome = await this.create(userId, input);
-			if (outcome.duplicate) {
-				deduped += 1;
-			} else if (outcome.item) {
-				items.push(outcome.item);
+		if (inputs.length === 0) return { items: [], deduped: 0 };
+		const ids = inputs.map(() => randomUUID());
+		const rows = (await withRetry((sql) => {
+			// 嵌套模板片段由驱动递归合并参数（toParameterizedQuery），无需字符串拼接；
+			// 驱动不支持片段数组插值，故顺序两两组合成单个 VALUES 片段（≤20 条，嵌套深度有限）
+			const tuples = inputs.map((input, i) => {
+				const vec = input.embedding !== null ? vectorLiteral(input.embedding) : null;
+				return sql`(${ids[i]}, ${userId}, ${input.title ?? null}, ${input.content}, ${input.source}, ${input.sourceRef ?? null}, ${input.contentHash}, ${vec}::vector)`;
+			});
+			let values = tuples[0];
+			for (let i = 1; i < tuples.length; i += 1) {
+				values = sql`${values}, ${tuples[i]}`;
 			}
+			return sql`
+				INSERT INTO kb_items (id, user_id, title, content, source, source_ref, content_hash, embedding)
+				VALUES ${values}
+				ON CONFLICT (user_id, content_hash) DO NOTHING
+				RETURNING id, title, content, source, source_ref, content_hash, created_at`;
+		})) as Row[];
+
+		// RETURNING 只含实际落库行（冲突条目被 DO NOTHING 跳过）；按 content_hash 回映射，保持输入原序
+		const rowByHash = new Map(rows.map((r) => [r.content_hash as string, r]));
+		const items: KbItem[] = [];
+		const seenHashes = new Set<string>();
+		for (const input of inputs) {
+			// 同批内重复哈希：库端同样只落一行，这里只映射一次，多余计入 deduped
+			if (seenHashes.has(input.contentHash)) continue;
+			seenHashes.add(input.contentHash);
+			const row = rowByHash.get(input.contentHash);
+			if (row) items.push(toItem(row));
 		}
-		return { items, deduped };
+		return { items, deduped: inputs.length - items.length };
 	}
 
 	/** 删除：他人条目/不存在返回 false（路由据此 404） */

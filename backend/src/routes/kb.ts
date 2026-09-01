@@ -146,7 +146,7 @@ export function createKbRouter(repo: TodoRepo): Router {
 		}
 	});
 
-	// POST /api/kb/items/batch —— 批量入库（≤20）：逐条校验指明第几条，冲突条目跳过计数
+	// POST /api/kb/items/batch —— 批量入库（≤20）：逐条校验指明第几条；仓储侧单语句原子落库，冲突条目跳过计数
 	router.post('/items/batch', async (req: Request, res: Response, next) => {
 		if (!requireCloud(res)) return;
 		const userId = requestUserId(req);
@@ -205,7 +205,7 @@ export function createKbRouter(repo: TodoRepo): Router {
 				source: KbSource;
 				sourceRef?: string;
 			}>;
-			// embed 内部按 10 条分片串行，按原序返回
+			// embed 内部按 10 条分片串行，按原序返回（每片条数已与上游对账，vectors[i] 必然对齐）
 			const vectors = await embed(
 				apiKey,
 				inputs.map((i) => i.content),

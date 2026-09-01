@@ -209,20 +209,42 @@ export const EMBED_TIMEOUT_MS = 10_000;
 /** 上游批量硬限：单次最多 10 条，超出内部按 10 条分片串行再按原序合并 */
 const EMBED_BATCH_MAX = 10;
 
-/** 提取 OpenAI 兼容 /embeddings 响应的向量数组，按 index 排序（防上游乱序） */
-function extractEmbeddings(data: unknown): number[][] {
+/** 请求时声明的向量维度（与 body.dimensions 一致），用于响应自检 */
+const EMBED_DIMENSIONS = 1024;
+
+/**
+ * 提取 OpenAI 兼容 /embeddings 响应的向量数组，按 index 排序（防上游乱序）。
+ * 严格自检（修复(p3)：此前条数零校验，上游少回一条会让向量与内容整体错位并静默落库，
+ * 返回空 data 时全部以 NULL 向量落库）：返回条数必须等于输入条数、每条都是维度正确的
+ * 非空向量，否则抛与上游错误同类的 AiError（status 502，走既有统一错误中间件）。
+ */
+function extractEmbeddings(data: unknown, expected: number): number[][] {
 	const list = (data as { data?: Array<{ index?: number; embedding?: number[] }> })?.data;
-	if (!Array.isArray(list)) return [];
-	return [...list]
+	if (!Array.isArray(list) || list.length !== expected) {
+		throw upstreamError(
+			200,
+			`向量化返回条数不符：期望 ${expected} 条，实际 ${Array.isArray(list) ? list.length : 0} 条`,
+		);
+	}
+	const sorted = [...list]
 		.sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
 		.map((d) => (Array.isArray(d.embedding) ? d.embedding : []));
+	for (const vec of sorted) {
+		if (vec.length === 0 || vec.length !== EMBED_DIMENSIONS) {
+			throw upstreamError(
+				200,
+				`向量化返回非法向量（空或维度 ${vec.length}，期望 ${EMBED_DIMENSIONS}）`,
+			);
+		}
+	}
+	return sorted;
 }
 
 /** 单次 embeddings 调用：复刻 callChat 骨架（AbortSignal 超时 / 429·5xx 重试 1 次 / 401·403 拒钥 / 超时 504） */
 async function callEmbed(apiKey: string, texts: string[]): Promise<number[][]> {
 	const baseUrl = (process.env.DASHSCOPE_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
 	const model = process.env.AI_EMBED_MODEL ?? 'text-embedding-v4';
-	const body = { model, input: texts, dimensions: 1024 };
+	const body = { model, input: texts, dimensions: EMBED_DIMENSIONS };
 
 	let lastStatus = 0;
 	let lastDetail = '';
@@ -265,7 +287,7 @@ async function callEmbed(apiKey: string, texts: string[]): Promise<number[][]> {
 
 		const data: unknown = await res.json().catch(() => null);
 		if (!data) throw upstreamError(res.status, '响应不是合法 JSON');
-		return extractEmbeddings(data);
+		return extractEmbeddings(data, texts.length);
 	}
 	throw upstreamError(lastStatus, lastDetail);
 }
@@ -273,6 +295,7 @@ async function callEmbed(apiKey: string, texts: string[]): Promise<number[][]> {
 /**
  * 三期向量化：apiKey 必填首参（用户自带钥匙，与 chat 同源）。
  * 一次来超过 10 条时，内部按 10 条分片串行调用（上游批量硬限），按原序合并返回。
+ * 每个分片在 callEmbed 内自检「返回条数 == 输入条数」，合并后总量必然与输入对齐。
  */
 export async function embed(apiKey: string, texts: string[]): Promise<number[][]> {
 	if (texts.length > EMBED_BATCH_MAX) {
