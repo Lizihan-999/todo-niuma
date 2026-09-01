@@ -5,6 +5,11 @@ import { ApiError, isUnauthorizedError } from '@/api/client';
 import { useKb } from '@/composables/useKb';
 import { useProfile } from '@/composables/useProfile';
 import { PdfExtractError, extractPdfChunks } from '@/utils/pdfExtract';
+import { DocExtractError, extractTextChunks } from '@/utils/textExtract';
+import { extractHtmlChunks } from '@/utils/htmlExtract';
+import { extractDocxChunks } from '@/utils/docExtract';
+
+import type { DocExtractResult } from '@/utils/textExtract';
 
 import type { KbSource } from '@todo/shared';
 
@@ -165,6 +170,64 @@ async function handlePickPdf(event: Event): Promise<void> {
 		pdfBusy.value = false;
 	}
 }
+/* ---------------- 更多文档导入（通道三：TXT/MD/HTML/DOCX/代码） ---------------- */
+
+/** 接受的扩展名：文本族 + HTML + docx + 若干代码文件 */
+const DOC_ACCEPT =
+	'.txt,.md,.markdown,.html,.htm,.docx,.js,.mjs,.cjs,.ts,.tsx,.jsx,.vue,.py,.go,.rs,.java,.c,.h,.cpp,.cs,.rb,.php,.sh,.sql,.json,.yaml,.yml,.toml,.css,.scss';
+
+const docBusy = ref(false);
+const docStatus = ref('');
+
+/** 按扩展名路由到对应提取器：docx→mammoth、html/htm→DOMParser、其余→纯文本族 */
+function routeExtract(file: File): Promise<DocExtractResult> {
+	const ext = (file.name.includes('.') ? file.name.split('.').pop()! : '').toLowerCase();
+	if (ext === 'docx') return extractDocxChunks(file);
+	if (ext === 'html' || ext === 'htm') return extractHtmlChunks(file);
+	return extractTextChunks(file);
+}
+
+/** 选文件 → 本地分类型切块 → 批量入库（source 恒为 note，sourceRef=文件名）；坏文件/空文件梗式拒收 */
+async function handlePickDoc(event: Event): Promise<void> {
+	const input = event.target as HTMLInputElement;
+	const file = input.files?.[0];
+	input.value = ''; // 允许重复选同一个文件
+	if (!file || docBusy.value) return;
+	docBusy.value = true;
+	docStatus.value = `军师翻开《${file.name}》…`;
+	try {
+		const { chunks, skipped } = await routeExtract(file);
+		docStatus.value = `抠出 ${chunks.length} 块，军师入库中…`;
+		const result = await createBatch(
+			chunks.map((c) => ({
+				title: c.title,
+				content: c.content,
+				source: 'note' as const,
+				sourceRef: file.name,
+			})),
+		);
+		const dup = result.deduped > 0 ? `，${result.deduped} 块重复已跳过 😅` : '';
+		const cut = skipped && skipped > 0 ? `，超出 20 块的 ${skipped} 块没入库 🫣` : '';
+		emit('error', `文档入库成功：${result.items.length} 块${dup}${cut} 📚`);
+		docStatus.value = '';
+	} catch (err) {
+		docStatus.value = '';
+		// 提取层梗式拒收（空文件/坏文件/伪 docx）直接 toast，绝不触网
+		if (err instanceof DocExtractError) {
+			emit('error', err.message);
+			return;
+		}
+		// 409 内容重复：批量端点通常用 deduped 计数，这里兜底单条式 409 分流
+		if (err instanceof ApiError && err.status === 409) {
+			emit('error', '这份已经存过啦，军师记性好着呢 😅');
+			return;
+		}
+		fail(err);
+	} finally {
+		docBusy.value = false;
+	}
+}
+
 /* ---------------- 条目列表 ---------------- */
 
 const sourceMeta: Record<KbSource, { label: string; cls: string }> = {
@@ -293,6 +356,21 @@ onMounted(() => {
 					/>
 					<span v-if="pdfStatus" class="kb-pdf-status">{{ pdfStatus }}</span>
 					<span v-else class="ai-pick-text">📄 点这里交 PDF（≤30 页，本地抠字，绝不上传）</span>
+				</label>
+			</section>
+			<!-- 更多文档导入（通道三） -->
+			<section class="kb-section kb-form">
+				<h3 class="section-title kb-form-title">更多文档 📄</h3>
+				<label class="ai-pick" :class="{ busy: docBusy }">
+					<input
+						type="file"
+						:accept="DOC_ACCEPT"
+						hidden
+						:disabled="docBusy"
+						@change="handlePickDoc($event)"
+					/>
+					<span v-if="docStatus" class="kb-pdf-status">{{ docStatus }}</span>
+					<span v-else class="ai-pick-text">📄 TXT / MD / HTML / DOCX / 代码（本地切块，绝不上传）</span>
 				</label>
 			</section>
 <hr class="dashed-sep" />
