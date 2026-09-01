@@ -307,3 +307,93 @@ export const kbApi = {
 		return request<void>(`/api/kb/items/${id}`, { method: 'DELETE' });
 	},
 };
+/* ---------------- 四期：陪伴面板 Chat ---------------- */
+
+export interface ChatSession {
+	id: string;
+	title: string;
+	createdAt: string;
+	updatedAt: string;
+	msgCount: number;
+	summary?: string;
+}
+
+export interface ChatMessage {
+	id: string;
+	role: 'user' | 'assistant' | 'tool';
+	content: string;
+	toolCalls?: unknown[];
+	toolName?: string;
+	createdAt: string;
+}
+
+export interface ChatToolTrace {
+	name: string;
+	args?: unknown;
+	ok: boolean;
+	brief?: string;
+}
+
+export interface ChatUsage {
+	prompt_tokens: number;
+	completion_tokens: number;
+}
+
+export interface ChatSendInput {
+	sessionId?: string;
+	message: string;
+	model?: string;
+}
+
+/** JSON 模式（AGENT_STREAM=off）完整响应 */
+export interface ChatJsonReply {
+	sessionId: string;
+	reply: string;
+	toolTrace: ChatToolTrace[];
+	usage: ChatUsage;
+}
+
+export const chatApi = {
+	/** 会话列表（updatedAt 倒序） */
+	async listSessions(): Promise<ChatSession[]> {
+		const data = await request<{ sessions: ChatSession[] }>('/api/chat/sessions');
+		return data.sessions;
+	},
+
+	/** 单会话详情 + 最近 40 条消息（时间正序） */
+	async getSession(id: string): Promise<{ session: ChatSession; messages: ChatMessage[] }> {
+		return request<{ session: ChatSession; messages: ChatMessage[] }>(`/api/chat/sessions/${id}`);
+	},
+
+	/** 删除会话 */
+	deleteSession(id: string): Promise<void> {
+		return request<void>(`/api/chat/sessions/${id}`, { method: 'DELETE' });
+	},
+
+	/**
+	 * SSE 发送（原生 fetch，不走 request 封装）：
+	 * 流开启前错误以普通 JSON 返回（400/402/404/503），抛 ApiError；
+	 * 流开启后返回 Response 供调用方手工读 ReadableStream。
+	 * JSON 模式（AGENT_STREAM=off）：200 + application/json，也返回 Response 由调用方判 ct。
+	 */
+	async sendSSE(input: ChatSendInput): Promise<Response> {
+		const res = await fetch('/api/chat/send', {
+			method: 'POST',
+			credentials: 'include',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(input),
+		});
+		// 流开启前的错误：!ok → 按普通 JSON 错误处理
+		if (!res.ok) {
+			let data: unknown = null;
+			try { data = await res.json(); } catch { /* 解析失败置 null */ }
+			const message =
+				data !== null && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string'
+					? (data as { error: string }).error
+					: `请求翻车了（${res.status}）`;
+			const rawCode = data !== null && typeof data === 'object' ? (data as { code?: unknown }).code : undefined;
+			throw new ApiError(message, res.status, typeof rawCode === 'string' ? rawCode : undefined);
+		}
+		return res;
+	},
+};

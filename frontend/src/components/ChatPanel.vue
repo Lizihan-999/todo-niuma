@@ -1,0 +1,340 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
+
+import { ApiError, isUnauthorizedError } from '@/api/client';
+import { useChat } from '@/composables/useChat';
+import { useProfile } from '@/composables/useProfile';
+
+const emit = defineEmits<{
+	close: [];
+	/** 普通失败/成功提示：外层统一走 MemeToast */
+	error: [message: string];
+	/** 401 登录失效：外层回登录态 */
+	unauthorized: [];
+	/** 402 无钥匙：外层打开设置中心配钥匙 */
+	'open-settings': [];
+}>();
+
+/* ---------------- 402/钥匙错误分流：逐字复刻 AiPanel fail() 语义 ---------------- */
+
+const { profile, fetchProfile, markAiKeyMissing } = useProfile();
+
+/** 引导卡可见性：档案就绪且未配置钥匙 */
+const keyGuideVisible = computed(() => profile.value !== null && !profile.value.aiKey.configured);
+
+function fail(err: unknown): void {
+	if (isUnauthorizedError(err)) {
+		emit('unauthorized');
+		return;
+	}
+	if (err instanceof ApiError && err.code === 'AI_KEY_REQUIRED') {
+		markAiKeyMissing();
+		emit('error', err.message || '军师没钥匙，先配一把 🔑');
+		emit('open-settings');
+		return;
+	}
+	if (err instanceof ApiError && err.code === 'AI_KEY_INVALID') {
+		emit('error', '密钥被上游拒了，已失效或欠费，请到设置中心重配 🔑');
+		emit('open-settings');
+		return;
+	}
+	emit('error', err instanceof Error && err.message ? err.message : '军师陪聊翻车了 🫠');
+}
+
+/* ---------------- Chat 状态 ---------------- */
+
+const {
+	sessions,
+	currentSessionId,
+	messages,
+	streaming,
+	streamContent,
+	toolEvents,
+	usage,
+	loadingSessions,
+	loadingMessages,
+	error: chatError,
+	fetchSessions,
+	selectSession,
+	removeSession,
+	newSession,
+	send,
+} = useChat();
+
+/* ---------------- 输入 ---------------- */
+
+const MSG_MAX = 2000;
+const inputText = ref('');
+const inputRef = ref<HTMLTextAreaElement | null>(null);
+const msgListRef = ref<HTMLElement | null>(null);
+
+const canSend = computed(() => inputText.value.trim().length > 0 && !streaming.value);
+
+async function handleSend(): Promise<void> {
+	const msg = inputText.value.trim();
+	if (!msg || streaming.value) return;
+	inputText.value = '';
+	try {
+		await send(msg);
+	} catch (err) {
+		fail(err);
+	}
+}
+
+function handleKeydown(e: KeyboardEvent): void {
+	if (e.key === 'Enter' && !e.shiftKey) {
+		e.preventDefault();
+		void handleSend();
+	}
+}
+
+/* ---------------- 会话操作 ---------------- */
+
+async function handleSelectSession(id: string): Promise<void> {
+	try {
+		await selectSession(id);
+	} catch (err) {
+		fail(err);
+	}
+}
+
+async function handleDeleteSession(id: string): Promise<void> {
+	if (!window.confirm('确定把这段对话送走？')) return;
+	try {
+		await removeSession(id);
+		emit('error', '会话已清走 🧹');
+	} catch (err) {
+		fail(err);
+	}
+}
+
+function handleNewSession(): void {
+	newSession();
+}
+
+/* ---------------- Usage 展示 ---------------- */
+
+const usageText = computed(() => {
+	if (!usage.value) return '';
+	const total = usage.value.prompt_tokens + usage.value.completion_tokens;
+	return `约 ${total} tokens`;
+});
+
+/* ---------------- 工具轨迹折叠 ---------------- */
+
+const showToolTrace = ref<Record<string, boolean>>({});
+
+function toggleToolTrace(msgId: string): void {
+	showToolTrace.value = { ...showToolTrace.value, [msgId]: !showToolTrace.value[msgId] };
+}
+
+/* ---------------- 滚动到底部 ---------------- */
+
+function scrollToBottom(): void {
+	nextTick(() => {
+		if (msgListRef.value) {
+			msgListRef.value.scrollTop = msgListRef.value.scrollHeight;
+		}
+	});
+}
+
+watch([() => messages.value.length, streamContent], () => {
+	scrollToBottom();
+});
+
+/* ---------------- 生命周期 ---------------- */
+
+onMounted(async () => {
+	if (!profile.value) {
+		fetchProfile().catch(() => {});
+	}
+	try {
+		await fetchSessions();
+	} catch (err) {
+		if (isUnauthorizedError(err)) emit('unauthorized');
+	}
+});
+
+/* ---------------- 时间格式化 ---------------- */
+
+function formatTime(iso: string): string {
+	const d = new Date(iso);
+	if (Number.isNaN(d.getTime())) return '';
+	const p = (n: number): string => String(n).padStart(2, '0');
+	return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+</script>
+
+<template>
+	<div class="chat-mask" aria-hidden="true" @click="emit('close')"></div>
+
+	<aside class="chat-panel" aria-label="军师陪聊面板">
+		<header class="chat-panel-head">
+			<h2 class="chat-title">军师陪聊 💬</h2>
+			<div class="chat-head-actions">
+				<button class="btn btn--mini btn--green" type="button" @click="handleNewSession()">
+					新对话 ✨
+				</button>
+				<button class="icon-btn chat-close" type="button" aria-label="关闭陪聊面板" @click="emit('close')">
+					✕
+				</button>
+			</div>
+		</header>
+
+		<!-- 无钥匙引导 -->
+		<section v-if="keyGuideVisible" class="chat-keyguide">
+			<p class="chat-keyguide-text">🔑 军师要钥匙才能陪聊，去设置中心配一把吧</p>
+			<button class="btn btn--mini btn--yellow" type="button" @click="emit('open-settings')">
+				去配钥匙 ⚙️
+			</button>
+		</section>
+
+		<div class="chat-layout">
+			<!-- 会话侧列 -->
+			<nav class="chat-sidebar" aria-label="会话列表">
+				<p v-if="loadingSessions" class="chat-empty">加载中… 🏃</p>
+				<p v-else-if="sessions.length === 0" class="chat-empty">
+					还没聊过天，来一句？🎤
+				</p>
+				<ul v-else class="chat-session-list">
+					<li
+						v-for="s in sessions"
+						:key="s.id"
+						class="chat-session-item"
+						:class="{ active: s.id === currentSessionId }"
+					>
+						<button
+							class="chat-session-btn"
+							type="button"
+							@click="handleSelectSession(s.id)"
+						>
+							<span class="chat-session-title">{{ s.title || '新对话' }}</span>
+							<span class="chat-session-meta">{{ s.msgCount }}条 · {{ formatTime(s.updatedAt) }}</span>
+						</button>
+						<button
+							class="icon-btn chat-session-del"
+							type="button"
+							aria-label="删除会话"
+							@click.stop="handleDeleteSession(s.id)"
+						>
+							🗑
+						</button>
+					</li>
+				</ul>
+			</nav>
+
+			<!-- 消息区 -->
+			<div class="chat-main">
+				<div ref="msgListRef" class="chat-messages">
+					<p v-if="loadingMessages" class="chat-empty">军师翻记录中… 📜</p>
+					<p v-else-if="messages.length === 0 && !streaming" class="chat-empty chat-empty--big">
+						跟军师唠唠？它啥都能帮你整 💪
+					</p>
+
+					<!-- 消息气泡 -->
+					<div
+						v-for="msg in messages"
+						:key="msg.id"
+						class="chat-bubble"
+						:class="`chat-bubble--${msg.role}`"
+					>
+						<!-- tool 消息：折叠展示 -->
+						<template v-if="msg.role === 'tool'">
+							<button
+								class="chat-tool-toggle"
+								type="button"
+								@click="toggleToolTrace(msg.id)"
+							>
+								🔧 {{ msg.toolName || '工具' }}：{{ msg.content.slice(0, 40) }}
+								<span class="chat-tool-arrow">{{ showToolTrace[msg.id] ? '▼' : '▶' }}</span>
+							</button>
+							<pre v-if="showToolTrace[msg.id]" class="chat-tool-detail">{{ msg.content }}</pre>
+						</template>
+
+						<!-- assistant 消息 -->
+						<template v-else-if="msg.role === 'assistant'">
+							<div class="chat-bubble-content">{{ msg.content }}</div>
+							<!-- 工具轨迹折叠 -->
+							<template v-if="msg.toolCalls && (msg.toolCalls as Array<{name:string}>).length">
+								<button
+									class="chat-tool-toggle"
+									type="button"
+									@click="toggleToolTrace(msg.id)"
+								>
+									🛠️ 军师干了啥（{{ (msg.toolCalls as Array<{name:string}>).length }}步）
+									<span class="chat-tool-arrow">{{ showToolTrace[msg.id] ? '▼' : '▶' }}</span>
+								</button>
+								<ul v-if="showToolTrace[msg.id]" class="chat-trace-list">
+									<li
+										v-for="(tc, idx) in (msg.toolCalls as Array<{name:string;args?:unknown;ok:boolean;brief?:string}>)"
+										:key="idx"
+										class="chat-trace-item"
+										:class="{ ok: tc.ok, fail: !tc.ok }"
+									>
+										<span class="chat-trace-name">{{ tc.name }}</span>
+										<span class="chat-trace-status">{{ tc.ok ? '✓' : '✗' }}</span>
+										<span v-if="tc.brief" class="chat-trace-brief">{{ tc.brief }}</span>
+									</li>
+								</ul>
+							</template>
+						</template>
+
+						<!-- user 消息 -->
+						<template v-else>
+							<div class="chat-bubble-content">{{ msg.content }}</div>
+						</template>
+					</div>
+
+					<!-- 流式渲染中 -->
+					<div v-if="streaming" class="chat-bubble chat-bubble--assistant chat-bubble--streaming">
+						<!-- 工具进度条 -->
+						<div v-if="toolEvents.length" class="chat-tool-progress">
+							<p v-for="(te, idx) in toolEvents" :key="idx" class="chat-tool-progress-item">
+								<span class="chat-tool-spinner">⚙️</span>
+								军师正在{{ te.type === 'tool_start' ? '翻你的待办' : '处理完毕' }}：{{ te.name }}
+								<span v-if="te.brief" class="chat-tool-brief">— {{ te.brief }}</span>
+							</p>
+						</div>
+						<!-- 逐字渲染 -->
+						<div class="chat-bubble-content">
+							{{ streamContent }}<span class="chat-cursor">▌</span>
+						</div>
+					</div>
+
+					<!-- 错误提示 -->
+					<div v-if="chatError" class="chat-error">💥 {{ chatError }}</div>
+				</div>
+
+				<!-- 底部输入区 -->
+				<footer class="chat-input-area">
+					<div v-if="usageText" class="chat-usage">{{ usageText }}</div>
+					<div class="chat-input-row">
+						<textarea
+							ref="inputRef"
+							v-model="inputText"
+							class="input chat-input"
+							rows="2"
+							:maxlength="MSG_MAX"
+							placeholder="跟军师说点什么… (Enter 发送, Shift+Enter 换行)"
+							:disabled="streaming"
+							@keydown="handleKeydown"
+						></textarea>
+						<button
+							class="btn btn--yellow chat-send"
+							type="button"
+							:disabled="!canSend"
+							@click="handleSend()"
+						>
+							{{ streaming ? '军师思考中…' : '发送 🚀' }}
+						</button>
+					</div>
+					<div class="chat-input-foot">
+						<span class="chat-count" :class="{ over: inputText.length >= MSG_MAX }">
+							{{ inputText.length }}/{{ MSG_MAX }}
+						</span>
+					</div>
+				</footer>
+			</div>
+		</div>
+	</aside>
+</template>

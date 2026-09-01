@@ -12,6 +12,7 @@ import TagManager from '@/components/TagManager.vue';
 import TaskForm from '@/components/TaskForm.vue';
 import TaskList from '@/components/TaskList.vue';
 import { useAiDrafts } from '@/composables/useAiDrafts';
+import { useChat } from '@/composables/useChat';
 import { useAuth } from '@/composables/useAuth';
 import { useProfile } from '@/composables/useProfile';
 import { useTags } from '@/composables/useTags';
@@ -25,6 +26,8 @@ const AiPanel = defineAsyncComponent(() => import('@/components/AiPanel.vue'));
 const SettingsPanel = defineAsyncComponent(() => import('@/components/SettingsPanel.vue'));
 // 知识库：与军师/设置同款懒加载，独立 chunk，不拖首屏
 const KbPanel = defineAsyncComponent(() => import('@/components/KbPanel.vue'));
+// 军师陪聊：同款懒加载独立 chunk
+const ChatPanel = defineAsyncComponent(() => import('@/components/ChatPanel.vue'));
 
 
 const {
@@ -66,12 +69,15 @@ const { profile, avatarUrl, fetchProfile, markAiKeyMissing, reset: resetProfile 
 
 // 修复(p3)：军师草稿是模块级单例，账号切换/登出时统一清零，杜绝跨账号草稿泄漏
 const { clear: clearAiDrafts } = useAiDrafts();
+// 四期：陪聊单例清零，杜绝跨账号会话残留
+const { clear: clearChat } = useChat();
 
 const completedFilter = ref<CompletedFilter>('all');
 const editing = ref<Task | null>(null);
 const showAiPanel = ref(false);
 const showSettings = ref(false);
 const showKb = ref(false);
+const showChat = ref(false);
 
 const toastMessage = ref('');
 const toastKey = ref(0);
@@ -109,6 +115,8 @@ function resetAllViews(): void {
 	showAiPanel.value = false;
 	showSettings.value = false;
 	showKb.value = false;
+	showChat.value = false;
+	clearChat();
 
 }
 
@@ -421,6 +429,14 @@ async function handleRemoveTag(id: string): Promise<void> {
 						>
 							知识库 📚
 						</button>
+						<button
+							class="btn btn--mini btn--blue"
+							type="button"
+							:aria-expanded="showChat"
+							@click="showChat = !showChat"
+						>
+							军师陪聊 💬
+						</button>
 						<button class="btn btn--mini btn--pink" type="button" @click="handleLogout()">
 							下班打卡 🏃
 						</button>
@@ -519,6 +535,14 @@ async function handleRemoveTag(id: string): Promise<void> {
 			<KbPanel
 				v-if="showKb"
 				@close="showKb = false"
+				@error="showToast($event)"
+				@unauthorized="sessionExpired()"
+				@open-settings="showSettings = true"
+			/>
+			<!-- 四期：军师陪聊抽屉 -->
+			<ChatPanel
+				v-if="showChat"
+				@close="showChat = false"
 				@error="showToast($event)"
 				@unauthorized="sessionExpired()"
 				@open-settings="showSettings = true"
