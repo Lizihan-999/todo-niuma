@@ -8,13 +8,25 @@
  * 归属校验一律 SQL 层 user_id=（ChatRepo 内建）。
  */
 import { Router, type Request, type Response } from 'express';
-import { chatPlain, getTextModelOptions, type AgentChatMessage } from '../ai/client.js';
+import {
+	chatPlain,
+	getAgentLoopModel,
+	getTextModelOptions,
+	type AgentChatMessage,
+} from '../ai/client.js';
 import { fetchRelevantContext } from '../ai/knowledge.js';
 import { hybridSearch } from '../ai/hybrid.js';
-import { buildAgentSystem, SUMMARIZER_PROMPT } from '../agent/persona.js';
+import {
+	buildAgentSystem,
+	buildCareUser,
+	CARE_MESSAGE_MAX,
+	CARE_SYSTEM,
+	SUMMARIZER_PROMPT,
+	type CareStats,
+} from '../agent/persona.js';
 import { runAgent, type AgentResult } from '../agent/loop.js';
 import { ChatRepo, type ChatSession, type MessageInput } from '../chat-repo.js';
-import { getDatabaseUrl } from '../db.js';
+import { getDatabaseUrl, withRetry } from '../db.js';
 import { readBody } from '../http.js';
 import { KbRepo } from '../kb-repo.js';
 import type { TodoRepo } from '../repo.js';
@@ -393,5 +405,85 @@ export function createChatRouter(repo: TodoRepo): Router {
 		}
 	});
 
-	return router;
-}
+	// GET /api/chat/care —— 四期阶段6 主动关怀（懒触发）。
+	// 距上次生成 ≥24h 才产出：确定性统计（逾期/今日/近7日完成）+ 一次快模型（qwen-flash）关怀文案，落 last_care_at。
+	// 失败静默且零新增错误语义：无云库/无钥匙/钥匙失效/LLM 超时·报错/DB 报错/空文案，一律 200 { care: null }，
+	// 异常写 console.error 便于诊断，失败不落 last_care_at（下轮可重试）。AI_CARE=off 逃生门同款直返 null。
+	router.get('/care', async (req: Request, res: Response) => {
+		// 距上次关怀不足该间隔即命中缓存：仅 1 次 DB 判定，不查任务、不调 LLM
+		const CARE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+		const silent = (): void => {
+			if (!res.headersSent) res.status(200).json({ care: null });
+		};
+		// AI_CARE=off 逃生门（与 AI_AGENT/AI_HYBRID/AI_RERANK/AI_RAG 同款读法）
+		if (process.env.AI_CARE === 'off') return silent();
+		// 无云库连接串：本地 JsonRepo 无 users 表可查，静默降级（主动关怀是被动增益，绝不弹 503）
+		if (!getDatabaseUrl()) return silent();
+		const userId = requestUserId(req);
+		try {
+			// 单次 DB 查询：读 last_care_at（缓存判定）+ display_name/motto（关怀文案素材）
+			const rows = (await withRetry(
+				(sql) => sql`SELECT last_care_at, display_name, motto FROM users WHERE id = ${userId}`,
+			)) as Array<Record<string, unknown>>;
+			if (rows.length === 0) return silent();
+			const lastCareAt = rows[0].last_care_at as string | null;
+			if (lastCareAt) {
+				const elapsed = Date.now() - new Date(lastCareAt).getTime();
+				if (Number.isFinite(elapsed) && elapsed < CARE_INTERVAL_MS) return silent();
+			}
+
+			// 确定性统计（全部按当前 userId 隔离）：沿用仓库既有 due_date 文本比较约定（TEXT 列 'YYYY-MM-DD'）
+			const tasks = await repo.listTasks(userId);
+			const today = new Date().toISOString().slice(0, 10);
+			const weekAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+			const stats: CareStats = { overdue: 0, today: 0, doneWeek: 0 };
+			for (const t of tasks) {
+				if (!t.completed && t.dueDate !== undefined) {
+					if (t.dueDate < today) stats.overdue += 1;
+					else if (t.dueDate === today) stats.today += 1;
+				}
+				// 无 completed_at 列：以 completed=true 且 updated_at 落在近 7 日窗口近似「近 7 日完成」
+				if (t.completed && new Date(t.updatedAt).getTime() >= weekAgoMs) stats.doneWeek += 1;
+			}
+
+			// 钥匙：无钥匙/失效会抛既有 AiError（402/400）→ 被本 catch 收敛为静默 null，绝不外泄错误语义
+			const apiKey = await resolveUserKey(repo, userId);
+			const { content } = await chatPlain(
+				apiKey,
+				[
+					{ role: 'system', content: CARE_SYSTEM },
+					{
+						role: 'user',
+						content: buildCareUser(stats, {
+							displayName: rows[0].display_name as string | null,
+							motto: rows[0].motto as string | null,
+						}),
+					},
+				],
+				// 快模型：与 Agent 循环同款解析路径（默认取文本白名单最低档 qwen-flash，AGENT_LOOP_MODEL 可覆盖）
+				{ model: getAgentLoopModel() },
+			);
+			const message = content.trim();
+			// 空文案：不落 last_care_at，下轮重试
+			if (message === '') return silent();
+
+			// 落库 last_care_at（Vercel 无 waitUntil，必须在 res 结束前完成）；generatedAt 取自 DB 时钟
+			const upd = (await withRetry(
+				(sql) =>
+					sql`UPDATE users SET last_care_at = now() WHERE id = ${userId} RETURNING last_care_at`,
+			)) as Array<Record<string, unknown>>;
+			const generatedAt =
+				upd.length > 0
+					? new Date(upd[0].last_care_at as string).toISOString()
+					: new Date().toISOString();
+			res.status(200).json({
+				care: { message: message.slice(0, CARE_MESSAGE_MAX), stats, generatedAt },
+			});
+		} catch (err) {
+			// 失败静默：任何异常都不给用户弹错，写日志便于诊断，且不落 last_care_at
+			console.error('[chat/care] 主动关怀静默降级:', err);
+			silent();
+		}
+	});
+
+	return router;}

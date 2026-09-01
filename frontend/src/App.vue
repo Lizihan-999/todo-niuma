@@ -70,7 +70,7 @@ const { profile, avatarUrl, fetchProfile, markAiKeyMissing, reset: resetProfile 
 // 修复(p3)：军师草稿是模块级单例，账号切换/登出时统一清零，杜绝跨账号草稿泄漏
 const { clear: clearAiDrafts } = useAiDrafts();
 // 四期：陪聊单例清零，杜绝跨账号会话残留
-const { clear: clearChat } = useChat();
+const { clear: clearChat, loadCare } = useChat();
 
 const completedFilter = ref<CompletedFilter>('all');
 const editing = ref<Task | null>(null);
@@ -142,6 +142,8 @@ async function boot(): Promise<void> {
 	if (results[0].status === 'rejected') {
 		bootError.value = '标签间塌房了，稍后再试';
 	}
+	// 四期阶段6：首屏任务列表就绪后异步拉主动关怀（不 await、不阻塞首屏，失败已在 getCare 内静默）
+	void loadCare();
 }
 
 /** 业务请求收到 401（登录失效）→ 重置为未登录态回到登录页 */

@@ -2,6 +2,7 @@ import { ref } from 'vue';
 
 import {
 	chatApi,
+	type CarePayload,
 	type ChatMessage,
 	type ChatSession,
 	type ChatToolTrace,
@@ -29,6 +30,8 @@ const usage = ref<ChatUsage | null>(null);
 const loadingSessions = ref(false);
 const loadingMessages = ref(false);
 const error = ref('');
+/** 主动关怀留言（四期阶段6）：模块级单例，抽屉反复开关仍可见；登出/切换账号由 clear() 清零 */
+const care = ref<CarePayload | null>(null);
 
 /* ---------------- 代际守卫（复刻 useAiDrafts 模式） ---------------- */
 
@@ -59,6 +62,8 @@ function clear(): void {
 	loadingSessions.value = false;
 	loadingMessages.value = false;
 	error.value = '';
+	// 四期阶段6：登出/切换账号清零主动关怀，杜绝跨账号残留（与上方状态同款代际守卫）
+	care.value = null;
 }
 
 /* ---------------- 会话管理 ---------------- */
@@ -327,6 +332,25 @@ async function send(message: string, model?: string): Promise<void> {
 	}
 }
 
+/* ---------------- 主动关怀（四期阶段6：懒触发） ---------------- */
+
+/**
+ * 拉取主动关怀留言：首屏任务列表就绪后由 App 异步调用（不 await、不阻塞）。
+ * chatApi.getCare() 已把网络/非 200 异常吞成 null，本函数不再抛；
+ * 接入既有代际守卫：请求返回时若已登出/切换账号（gen 失效），结果作废，防跨账号残留。
+ */
+async function loadCare(): Promise<void> {
+	const gen = stamp();
+	const result = await chatApi.getCare();
+	if (!isCurrent(gen)) return;
+	care.value = result;
+}
+
+/** 关闭/收起置顶关怀卡（仅本页面生命周期内隐藏，不落 localStorage） */
+function dismissCare(): void {
+	care.value = null;
+}
+
 /* ---------------- 导出 ---------------- */
 
 export function useChat() {
@@ -347,6 +371,9 @@ export function useChat() {
 		newSession,
 		send,
 		clear,
+		care,
+		loadCare,
+		dismissCare,
 		stamp,
 		isCurrent,
 	};

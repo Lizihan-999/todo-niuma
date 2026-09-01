@@ -59,6 +59,8 @@ const {
 	removeSession,
 	newSession,
 	send,
+	care,
+	dismissCare,
 } = useChat();
 
 /* ---------------- 输入 ---------------- */
@@ -226,6 +228,26 @@ function formatTime(iso: string): string {
 			<!-- 消息区 -->
 			<div class="chat-main">
 				<div ref="msgListRef" class="chat-messages">
+					<!-- 四期阶段6：主动关怀置顶卡（懒触发，命中才渲染；sticky 悬于消息流顶部，可收起） -->
+					<section v-if="care" class="chat-care" aria-label="军师主动留言">
+						<div class="chat-care-head">
+							<span class="chat-care-badge">🎖️ 军师主动留言</span>
+							<button
+								class="icon-btn chat-care-close"
+								type="button"
+								aria-label="收起关怀留言"
+								@click="dismissCare()"
+							>
+								✕
+							</button>
+						</div>
+						<p class="chat-care-text">{{ care.message }}</p>
+						<div class="chat-care-stats">
+							<span class="chat-care-stat chat-care-stat--over">逾期 {{ care.stats.overdue }}</span>
+							<span class="chat-care-stat chat-care-stat--today">今日 {{ care.stats.today }}</span>
+							<span class="chat-care-stat chat-care-stat--done">近7日 {{ care.stats.doneWeek }}</span>
+						</div>
+					</section>
 					<p v-if="loadingMessages" class="chat-empty">军师翻记录中… 📜</p>
 					<p v-else-if="messages.length === 0 && !streaming" class="chat-empty chat-empty--big">
 						跟军师唠唠？它啥都能帮你整 💪

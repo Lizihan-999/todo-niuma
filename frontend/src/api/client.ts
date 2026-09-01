@@ -353,6 +353,27 @@ export interface ChatJsonReply {
 	usage: ChatUsage;
 }
 
+/* ---------------- 四期阶段6：主动关怀（懒触发） ---------------- */
+
+/** 关怀统计三项：逾期数 / 今日待办 / 近 7 日完成 */
+export interface CareStats {
+	overdue: number;
+	today: number;
+	doneWeek: number;
+}
+
+/** 关怀留言载荷：文案 + 统计 + 生成时间（ISO） */
+export interface CarePayload {
+	message: string;
+	stats: CareStats;
+	generatedAt: string;
+}
+
+/** GET /api/chat/care 响应体：命中缓存 / 失败静默时 care 为 null */
+export interface CareResponse {
+	care: CarePayload | null;
+}
+
 export const chatApi = {
 	/** 会话列表（updatedAt 倒序） */
 	async listSessions(): Promise<ChatSession[]> {
@@ -395,5 +416,15 @@ export const chatApi = {
 			throw new ApiError(message, res.status, typeof rawCode === 'string' ? rawCode : undefined);
 		}
 		return res;
+	},
+
+	/** 主动关怀（懒触发）：任何网络 / 非 200 异常一律吞成 null，绝不向上抛（被动增益，不打扰用户） */
+	async getCare(): Promise<CarePayload | null> {
+		try {
+			const data = await request<CareResponse>('/api/chat/care');
+			return data.care ?? null;
+		} catch {
+			return null;
+		}
 	},
 };
