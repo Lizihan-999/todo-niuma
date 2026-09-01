@@ -1,11 +1,14 @@
 /**
  * DashScope（OpenAI 兼容模式）原生 fetch 客户端，零新依赖。
  * 模块加载零副作用：所有配置惰性读取环境变量，Key 缺失在请求期才抛错。
+ * 二期阶段 1：去共享密钥——apiKey 由调用方（用户自带钥匙）显式传入。
  */
 
-/** 与 app.ts 的 ApiError 同构：被统一错误中间件收敛为 { error } */
+/** 与 app.ts 的 ApiError 同构：被统一错误中间件收敛为 { error, code? } */
 export interface AiError extends Error {
 	status?: number;
+	/** 机器可读错误码：AI_KEY_INVALID（用户钥匙被上游拒绝）等 */
+	code?: string;
 }
 
 export interface ChatMessage {
@@ -76,15 +79,12 @@ export function listModels(): ModelCatalog {
 	};
 }
 
-/** 请求期断言：Key 缺失 → 503 语义错误（被统一错误中间件收敛为 { error }） */
-function requireApiKey(): string {
-	const key = process.env.DASHSCOPE_API_KEY;
-	if (!key) {
-		const err: AiError = new Error('服务端还没配 AI 钥匙（DASHSCOPE_API_KEY），快找管理员要一个');
-		err.status = 503;
-		throw err;
-	}
-	return key;
+/** 上游 401/403：钥匙被拒——400 + code:'AI_KEY_INVALID'（引导用户去设置中心换钥匙） */
+function invalidKeyError(detail: string): AiError {
+	const err: AiError = new Error(`这把钥匙开不了门（上游拒绝鉴权）：${detail.slice(0, 200)}`);
+	err.status = 400;
+	err.code = 'AI_KEY_INVALID';
+	return err;
 }
 
 function upstreamError(status: number, detail: string): AiError {
@@ -107,15 +107,16 @@ function extractContent(data: unknown): string {
 /**
  * 单次非流式 chat 调用：AbortSignal.timeout + 429/5xx 重试 1 次（退避 1s）。
  * jsonMode 时附带 response_format: { type: 'json_object' }。
+ * apiKey 为必填首参（用户自带钥匙，由路由层解析传入）。
  */
 async function callChat(
+	apiKey: string,
 	messages: ChatMessage[],
 	opts: ChatOptions,
 	fallbackModel: string,
 	defaultTimeoutMs: number,
 	jsonMode: boolean,
 ): Promise<string> {
-	const apiKey = requireApiKey();
 	const baseUrl = (process.env.DASHSCOPE_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
 	const model = opts.model ?? fallbackModel;
 	const timeoutMs = opts.timeoutMs ?? defaultTimeoutMs;
@@ -153,6 +154,8 @@ async function callChat(
 		if (!res.ok) {
 			lastStatus = res.status;
 			lastDetail = await res.text().catch(() => '');
+			// 401/403 是钥匙问题，重试无意义，直接抛 AI_KEY_INVALID
+			if (res.status === 401 || res.status === 403) throw invalidKeyError(lastDetail);
 			// 429/5xx 重试 1 次，其余状态直接抛
 			if ((res.status === 429 || res.status >= 500) && attempt === 0) continue;
 			throw upstreamError(res.status, lastDetail);
@@ -165,14 +168,14 @@ async function callChat(
 	throw upstreamError(lastStatus, lastDetail);
 }
 
-/** 文本对话（JSON 模式） */
-export async function chatJSON(messages: ChatMessage[], opts: ChatOptions = {}): Promise<string> {
+/** 文本对话（JSON 模式），apiKey 必填首参 */
+export async function chatJSON(apiKey: string, messages: ChatMessage[], opts: ChatOptions = {}): Promise<string> {
 	const full: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }, ...messages];
-	return callChat(full, opts, getDefaultTextModel(), TEXT_TIMEOUT_MS, true);
+	return callChat(apiKey, full, opts, getDefaultTextModel(), TEXT_TIMEOUT_MS, true);
 }
 
-/** 视觉对话：dataUrl 图片 + 文本提示 */
-export async function chatVision(dataUrl: string, prompt: string, opts: ChatOptions = {}): Promise<string> {
+/** 视觉对话：dataUrl 图片 + 文本提示，apiKey 必填首参 */
+export async function chatVision(apiKey: string, dataUrl: string, prompt: string, opts: ChatOptions = {}): Promise<string> {
 	const messages: ChatMessage[] = [
 		{ role: 'system', content: SYSTEM_PROMPT },
 		{
@@ -183,7 +186,7 @@ export async function chatVision(dataUrl: string, prompt: string, opts: ChatOpti
 			],
 		},
 	];
-	return callChat(messages, opts, getDefaultVisionModel(), VISION_TIMEOUT_MS, true);
+	return callChat(apiKey, messages, opts, getDefaultVisionModel(), VISION_TIMEOUT_MS, true);
 }
 
 /** 二期锚点：向量化（pgvector 已在 schema 预留）。本期未实现。 */

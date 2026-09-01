@@ -4,6 +4,7 @@ import { requireAuth } from './auth.js';
 import { createHealthRouter } from './routes/health.js';
 import { createAiRouter } from './routes/ai.js';
 import { createAuthRouter } from './routes/auth.js';
+import { createProfileRouter } from './routes/profile.js';
 import { createTagsRouter } from './routes/tags.js';
 import { createTasksRouter } from './routes/tasks.js';
 import { getDatabaseUrl } from './db.js';
@@ -11,6 +12,8 @@ import { JsonRepo, PostgresRepo, type TodoRepo } from './repo.js';
 
 export interface ApiError extends Error {
 	status?: number;
+	/** 机器可读错误码（如 AI_KEY_REQUIRED / AI_KEY_INVALID），随响应体下发 */
+	code?: string;
 }
 
 export type RepoKind = 'postgres' | 'json' | 'none';
@@ -24,6 +27,9 @@ export function createApp(repo: TodoRepo, repoKind: RepoKind = 'json'): express.
 	// AI 路由：鉴权 + 4mb 解析（识图 base64 较大），必须先于全局 100kb 解析挂载，
 	// 否则 body 会被全局解析器按 100kb 截断（413）
 	app.use('/api/ai', requireAuth, express.json({ limit: '4mb' }), createAiRouter(repo));
+
+	// 个人信息路由：鉴权 + 512kb 解析（头像 dataUrl ≤200000 字符），同样先于全局 100kb 解析
+	app.use('/api/profile', requireAuth, express.json({ limit: '512kb' }), createProfileRouter(repo));
 
 	app.use(express.json({ limit: '100kb' }));
 
@@ -40,14 +46,14 @@ export function createApp(repo: TodoRepo, repoKind: RepoKind = 'json'): express.
 		res.status(404).json({ error: 'Not found' });
 	});
 
-	// 统一错误中间件：所有异常都收敛为 { error: string }
+	// 统一错误中间件：所有异常都收敛为 { error, code? }（code 存在才下发）
 	app.use((err: ApiError, _req: Request, res: Response, _next: NextFunction) => {
 		const status = typeof err.status === 'number' && err.status >= 400 ? err.status : 500;
 		const message = err.message || 'Internal server error';
 		if (status >= 500) {
 			console.error('[app] unhandled error:', err);
 		}
-		res.status(status).json({ error: message });
+		res.status(status).json({ error: message, ...(err.code ? { code: err.code } : {}) });
 	});
 
 	return app;

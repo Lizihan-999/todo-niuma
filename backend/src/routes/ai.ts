@@ -6,7 +6,9 @@ import {
 	getTextModelOptions,
 	getVisionModelOptions,
 	listModels,
+	type AiError,
 } from '../ai/client.js';
+import { decryptKey } from '../ai/secrets.js';
 import { extractJSON, parseDrafts, parseRanking } from '../ai/parse.js';
 import { buildParseImagePrompt, buildParseTextPrompt, buildRankPrompt } from '../ai/prompts.js';
 import { readBody } from '../http.js';
@@ -25,6 +27,24 @@ const PRIORITY_RANK: Record<Task['priority'], number> = { low: 1, medium: 2, hig
 
 function requestUserId(req: Request): string {
 	return (req as unknown as { userId: string }).userId;
+}
+
+/**
+ * 二期阶段 1：解析当前用户的百炼钥匙。
+ * 优先级：用户自带钥匙（解密）→ 运维兜底开关（AI_SHARED_KEY_FALLBACK=on 时用共享钥匙）→ 402。
+ * 不用 401：避免前端把业务错误误判为登录失效而登出。
+ */
+export async function resolveUserKey(repo: TodoRepo, userId: string): Promise<string> {
+	const plain = decryptKey(await repo.getEncryptedAiKey(userId));
+	if (plain) return plain;
+	if (process.env.AI_SHARED_KEY_FALLBACK === 'on') {
+		const shared = process.env.DASHSCOPE_API_KEY;
+		if (shared) return shared;
+	}
+	const err: AiError = new Error('军师要你自己的钥匙：去设置中心配一个百炼 Key');
+	err.status = 402;
+	err.code = 'AI_KEY_REQUIRED';
+	throw err;
 }
 
 /** 可选 model 参数白名单校验：非法 400 */
@@ -68,7 +88,7 @@ export function createAiRouter(repo: TodoRepo): Router {
 	});
 
 	// POST /api/ai/parse-text —— 碎碎念 → 结构化草稿
-	router.post('/parse-text', async (req: Request, res: Response) => {
+	router.post('/parse-text', async (req: Request, res: Response, next) => {
 		const body = readBody(req);
 
 		if (typeof body.text !== 'string' || body.text.trim() === '') {
@@ -85,16 +105,22 @@ export function createAiRouter(repo: TodoRepo): Router {
 			return;
 		}
 
-		const raw = await chatJSON(
-			[{ role: 'user', content: buildParseTextPrompt(body.text) }],
-			{ model: body.model as string | undefined },
-		);
-		const { items, dropped } = parseDrafts(raw);
-		res.json({ items, reply: extractReply(raw), dropped });
+		try {
+			const apiKey = await resolveUserKey(repo, requestUserId(req));
+			const raw = await chatJSON(
+				apiKey,
+				[{ role: 'user', content: buildParseTextPrompt(body.text) }],
+				{ model: body.model as string | undefined },
+			);
+			const { items, dropped } = parseDrafts(raw);
+			res.json({ items, reply: extractReply(raw), dropped });
+		} catch (err) {
+			next(err);
+		}
 	});
 
 	// POST /api/ai/parse-image —— 识图 → 结构化草稿
-	router.post('/parse-image', async (req: Request, res: Response) => {
+	router.post('/parse-image', async (req: Request, res: Response, next) => {
 		const body = readBody(req);
 
 		const image = body.image;
@@ -111,15 +137,20 @@ export function createAiRouter(repo: TodoRepo): Router {
 			return;
 		}
 
-		const raw = await chatVision(image, buildParseImagePrompt(), {
-			model: body.model as string | undefined,
-		});
-		const { items, dropped } = parseDrafts(raw);
-		res.json({ items, reply: extractReply(raw), dropped });
+		try {
+			const apiKey = await resolveUserKey(repo, requestUserId(req));
+			const raw = await chatVision(apiKey, image, buildParseImagePrompt(), {
+				model: body.model as string | undefined,
+			});
+			const { items, dropped } = parseDrafts(raw);
+			res.json({ items, reply: extractReply(raw), dropped });
+		} catch (err) {
+			next(err);
+		}
 	});
 
 	// POST /api/ai/rank —— 未完成任务排班
-	router.post('/rank', async (req: Request, res: Response) => {
+	router.post('/rank', async (req: Request, res: Response, next) => {
 		const body = readBody(req);
 		const modelError = checkModel(body, getTextModelOptions());
 		if (modelError) {
@@ -128,36 +159,42 @@ export function createAiRouter(repo: TodoRepo): Router {
 		}
 
 		const userId = requestUserId(req);
-		const openTasks = (await repo.listTasks(userId)).filter((t) => !t.completed);
-		if (openTasks.length === 0) {
-			res.json({ ranking: [], truncated: false });
-			return;
+		try {
+			const openTasks = (await repo.listTasks(userId)).filter((t) => !t.completed);
+			if (openTasks.length === 0) {
+				res.json({ ranking: [], truncated: false });
+				return;
+			}
+
+			const today = new Date().toISOString().slice(0, 10);
+			const candidates = pickRankCandidates(openTasks, today);
+			const truncated = candidates.length < openTasks.length;
+
+			const apiKey = await resolveUserKey(repo, userId);
+			const raw = await chatJSON(
+				apiKey,
+				[
+					{
+						role: 'user',
+						content: buildRankPrompt(
+							candidates.map((t) => ({
+								id: t.id,
+								title: t.title,
+								priority: t.priority,
+								dueDate: t.dueDate,
+								overdue: t.dueDate !== undefined && t.dueDate < today,
+							})),
+						),
+					},
+				],
+				{ model: body.model as string | undefined },
+			);
+
+			const validIds = new Set(openTasks.map((t) => t.id));
+			res.json({ ranking: parseRanking(raw, validIds), truncated });
+		} catch (err) {
+			next(err);
 		}
-
-		const today = new Date().toISOString().slice(0, 10);
-		const candidates = pickRankCandidates(openTasks, today);
-		const truncated = candidates.length < openTasks.length;
-
-		const raw = await chatJSON(
-			[
-				{
-					role: 'user',
-					content: buildRankPrompt(
-						candidates.map((t) => ({
-							id: t.id,
-							title: t.title,
-							priority: t.priority,
-							dueDate: t.dueDate,
-							overdue: t.dueDate !== undefined && t.dueDate < today,
-						})),
-					),
-				},
-			],
-			{ model: body.model as string | undefined },
-		);
-
-		const validIds = new Set(openTasks.map((t) => t.id));
-		res.json({ ranking: parseRanking(raw, validIds), truncated });
 	});
 
 	return router;
