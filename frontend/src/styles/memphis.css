@@ -1654,3 +1654,43 @@ textarea.input {
 	font-weight: 900;
 	color: var(--red);
 }
+
+/* ---------------- 收尾修复：无钥匙置灰按钮 + 引导卡聚焦高亮 ---------------- */
+
+/* 未配钥匙的主操作按钮：置灰但保留点击（点击聚焦引导卡而非静默） */
+.btn--keylocked {
+	background: #d8d2be;
+	color: #7a7260;
+	box-shadow: 3px 3px 0 #9a9382;
+	cursor: not-allowed;
+}
+
+.btn--keylocked:hover,
+.btn--keylocked:active {
+	transform: none;
+}
+
+/* 被拦截操作/收到 402 时引导卡抖动高亮，视线引到钥匙输入处 */
+.ai-keyguide.flash {
+	animation: ai-keyguide-shake 0.6s ease;
+	box-shadow: 0 0 0 4px var(--pink), 4px 4px 0 var(--ink);
+}
+
+@keyframes ai-keyguide-shake {
+	0%,
+	100% {
+		transform: rotate(-0.6deg) translateX(0);
+	}
+	20% {
+		transform: rotate(-0.6deg) translateX(-6px);
+	}
+	40% {
+		transform: rotate(-0.6deg) translateX(6px);
+	}
+	60% {
+		transform: rotate(-0.6deg) translateX(-4px);
+	}
+	80% {
+		transform: rotate(-0.6deg) translateX(4px);
+	}
+}

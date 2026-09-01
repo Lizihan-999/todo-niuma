@@ -156,9 +156,10 @@ function startEditKey(): void {
 }
 
 async function handleSaveKey(): Promise<void> {
+	// 按钮不设空禁用：空输入也要即时回显提示，杜绝“首次点击无反应”
 	const key = keyInput.value.trim();
 	if (!key) {
-		emit('error', '先贴上密钥，军师才能认门 🔑');
+		keyResult.value = '先贴上密钥，军师才能认门 🔑';
 		return;
 	}
 	keySaving.value = true;
@@ -351,7 +352,7 @@ async function handleRemoveKey(): Promise<void> {
 						<button
 							class="btn btn--green"
 							type="button"
-							:disabled="keySaving || !keyInput.trim()"
+							:disabled="keySaving"
 							@click="handleSaveKey()"
 						>
 							{{ keySaving ? '军师验钥匙中…' : '保存并实测 🔍' }}

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 
 import type { Priority, Task } from '@todo/shared';
 
@@ -36,13 +36,32 @@ const { profile, fetchProfile, setApiKey, markAiKeyMissing } = useProfile();
 /** 引导卡可见性：档案就绪且未配置钥匙；配置成功后自动消失 */
 const keyGuideVisible = computed(() => profile.value !== null && !profile.value.aiKey.configured);
 
+/* 引导卡可见时三张主操作按钮置灰：仍接收点击用于聚焦引导（不静默、不发注定 402 的请求） */
+const guideRef = ref<HTMLElement | null>(null);
+const guideFlash = ref(false);
+
+/** 没钥匙时拦截主操作：聚焦高亮引导卡 + toast 提醒；返回 true 表示拦截 */
+function guardKey(): boolean {
+	if (!keyGuideVisible.value) return false;
+	emit('error', '先给军师钥匙再开工 🔑');
+	nextTick(() => {
+		guideRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+	});
+	guideFlash.value = true;
+	window.setTimeout(() => {
+		guideFlash.value = false;
+	}, 1200);
+	return true;
+}
+
 const guideKeyInput = ref('');
 const guideKeyVisible = ref(false);
 const guideKeySaving = ref(false);
 const guideKeyError = ref('');
 
-/** 引导卡内嵌保存：后端实测通过才生效，成功后 profile 更新 → 引导卡消失 */
+/** 引导卡内嵌保存：后端实测通过才生效，成功后 profile 更新 → 引导卡消失；失败必回显错误 */
 async function handleGuideSaveKey(): Promise<void> {
+	// 按钮不设禁用态：空输入也要即时回显提示，杜绝“点了没反应”
 	const key = guideKeyInput.value.trim();
 	if (!key) {
 		guideKeyError.value = '先贴上密钥，军师才能开工 🔑';
@@ -51,8 +70,9 @@ async function handleGuideSaveKey(): Promise<void> {
 	guideKeySaving.value = true;
 	guideKeyError.value = '';
 	try {
-		await setApiKey(key);
+		const info = await setApiKey(key);
 		guideKeyInput.value = '';
+		emit('error', `钥匙已上岗（${info.masked ?? '已配置'}），军师开工 🔑`);
 	} catch (err) {
 		if (isUnauthorizedError(err)) {
 			emit('unauthorized');
@@ -74,8 +94,10 @@ function fail(err: unknown): void {
 		return;
 	}
 	if (err instanceof ApiError && err.code === 'AI_KEY_REQUIRED') {
-		// 402 无钥匙：切到引导卡，不弹无效报错（401 登录失效不会进这里）
+		// 402 无钥匙：切引导卡 + 可见提示 + 聚焦高亮（杜绝静默；401 登录失效不会进这里）
 		markAiKeyMissing();
+		emit('error', err.message || '军师没钥匙，先配一把 🔑');
+		guardKey();
 		return;
 	}
 	if (err instanceof ApiError && err.code === 'AI_KEY_INVALID') {
@@ -182,6 +204,7 @@ const textInput = ref('');
 const parsing = ref(false);
 
 async function handleParseText(): Promise<void> {
+	if (guardKey()) return;
 	const text = textInput.value.trim();
 	if (!text) {
 		emit('error', '先说点什么，军师才能拆活 🗣️');
@@ -226,6 +249,7 @@ async function handlePickImage(event: Event): Promise<void> {
 }
 
 async function handleParseImage(): Promise<void> {
+	if (guardKey()) return;
 	if (!imageDataUrl.value) {
 		emit('error', '先交一张图，军师才能开眼 👀');
 		return;
@@ -253,6 +277,7 @@ const rankingLoading = ref(false);
 const titleById = computed(() => new Map(props.tasks.map((t) => [t.id, t.title])));
 
 async function handleRank(): Promise<void> {
+	if (guardKey()) return;
 	rankingLoading.value = true;
 	ranking.value = [];
 	rankTruncated.value = false;
@@ -300,8 +325,8 @@ async function handleSubmitDrafts(): Promise<void> {
 			</button>
 		</header>
 
-		<!-- 无钥匙引导卡：军师要你自己的钥匙；配置成功后自动消失 -->
-		<section v-if="keyGuideVisible" class="ai-keyguide">
+		<!-- 无钥匙引导卡：军师要你自己的钥匙；配置成功后自动消失；被拦截操作时聚焦高亮 -->
+		<section v-if="keyGuideVisible" ref="guideRef" class="ai-keyguide" :class="{ flash: guideFlash }">
 			<h3 class="ai-keyguide-title">军师要你自己的钥匙 🔑</h3>
 			<p class="ai-keyguide-text">
 				二期起军师拆解/识图/排班走你的百炼额度：贴上 sk- 密钥即时验证、加密存放，或去设置中心统一管理。
@@ -331,7 +356,7 @@ async function handleSubmitDrafts(): Promise<void> {
 				<button
 					class="btn btn--green"
 					type="button"
-					:disabled="guideKeySaving || !guideKeyInput.trim()"
+					:disabled="guideKeySaving"
 					@click="handleGuideSaveKey()"
 				>
 					{{ guideKeySaving ? '军师验钥匙中…' : '保存开工 🔍' }}
@@ -384,7 +409,13 @@ async function handleSubmitDrafts(): Promise<void> {
 					<span class="ai-count" :class="{ over: textInput.length >= TEXT_MAX }">
 						{{ textInput.length }}/{{ TEXT_MAX }}
 					</span>
-					<button class="btn btn--yellow" type="button" :disabled="parsing" @click="handleParseText()">
+					<button
+						class="btn btn--yellow"
+						:class="{ 'btn--keylocked': keyGuideVisible }"
+						type="button"
+						:disabled="parsing"
+						@click="handleParseText()"
+					>
 						{{ parsing ? '军师掐指一算…' : '军师拆活 🧨' }}
 					</button>
 				</div>
@@ -407,6 +438,7 @@ async function handleSubmitDrafts(): Promise<void> {
 				</label>
 				<button
 					class="btn btn--blue ai-full"
+					:class="{ 'btn--keylocked': keyGuideVisible }"
 					type="button"
 					:disabled="imageBusy || !imageDataUrl"
 					@click="handleParseImage()"
@@ -418,7 +450,13 @@ async function handleSubmitDrafts(): Promise<void> {
 			<!-- 军师排班 -->
 			<section v-else class="ai-section">
 				<p v-if="aiRankingActive" class="ai-rank-active">🪄 军师排班生效中，切排序即还原</p>
-				<button class="btn btn--pink ai-full" type="button" :disabled="rankingLoading" @click="handleRank()">
+				<button
+					class="btn btn--pink ai-full"
+					:class="{ 'btn--keylocked': keyGuideVisible }"
+					type="button"
+					:disabled="rankingLoading"
+					@click="handleRank()"
+				>
 					{{ rankingLoading ? '军师掐指一算…' : '军师排个序 🎲' }}
 				</button>
 				<p v-if="rankTruncated" class="ai-rank-note">
