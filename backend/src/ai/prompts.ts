@@ -35,12 +35,13 @@ function todayContext(): string {
 	);
 }
 
-/** 文本拆解提示词 */
-export function buildParseTextPrompt(text: string): string {
+/** 文本拆解提示词；kbContext 非空时在契约前追加主人知识库参考段（缺省逐字节不变） */
+export function buildParseTextPrompt(text: string, kbContext?: string): string {
 	return [
 		STRATEGIST_PERSONA,
 		todayContext(),
 		'任务：把下面这段主人原话拆解成待办清单。',
+		...(kbContext ? [kbContext] : []),
 		DRAFT_CONTRACT,
 		'主人原话：',
 		text,
@@ -76,8 +77,8 @@ const RANK_CONTRACT = [
 	'3. 每条任务必须出现且只出现一次，id 原样照抄，禁止编造或修改。',
 ].join('\n');
 
-/** 排班提示词：输入为精简清单（id + title≤60字 + priority + dueDate + overdue） */
-export function buildRankPrompt(taskList: RankTaskView[]): string {
+/** 排班提示词：输入为精简清单（id + title≤60字 + priority + dueDate + overdue）；kbContext 非空时在契约前追加知识段 */
+export function buildRankPrompt(taskList: RankTaskView[], kbContext?: string): string {
 	const lines = taskList.map((t) => {
 		const title = t.title.length > 60 ? `${t.title.slice(0, 57)}...` : t.title;
 		const due = t.dueDate ?? '无截止';
@@ -88,6 +89,7 @@ export function buildRankPrompt(taskList: RankTaskView[]): string {
 		STRATEGIST_PERSONA,
 		todayContext(),
 		'任务：给主人未完成的任务清单排出今天的执行顺序，每条给一句梗式理由。',
+		...(kbContext ? [kbContext] : []),
 		RANK_CONTRACT,
 		'任务清单：',
 		...lines,

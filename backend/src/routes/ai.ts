@@ -8,10 +8,12 @@ import {
 	listModels,
 	type AiError,
 } from '../ai/client.js';
+import { fetchRelevantContext } from '../ai/knowledge.js';
 import { decryptKey } from '../ai/secrets.js';
 import { extractJSON, parseDrafts, parseRanking } from '../ai/parse.js';
 import { buildParseImagePrompt, buildParseTextPrompt, buildRankPrompt } from '../ai/prompts.js';
 import { readBody } from '../http.js';
+import { KbRepo } from '../kb-repo.js';
 import type { TodoRepo } from '../repo.js';
 
 /** 文本拆解输入上限（字符数），超限 400 */
@@ -81,6 +83,8 @@ function pickRankCandidates(tasks: Task[], today: string): Task[] {
 
 export function createAiRouter(repo: TodoRepo): Router {
 	const router = Router();
+	// 三期 RAG：知识库检索（构造零副作用；无云库/任何失败在 fetchRelevantContext 内静默降级为 ''）
+	const kb = new KbRepo();
 
 	// GET /api/ai/models —— 白名单 + 默认档（前端选模用）
 	router.get('/models', (_req: Request, res: Response) => {
@@ -109,9 +113,16 @@ export function createAiRouter(repo: TodoRepo): Router {
 
 		try {
 			const apiKey = await resolveUserKey(repo, requestUserId(req));
+			// RAG：主人知识库参考（失败静默为空串，提示词与改造前逐字节一致）
+			const kbContext = await fetchRelevantContext(kb, apiKey, requestUserId(req), body.text);
 			const raw = await chatJSON(
 				apiKey,
-				[{ role: 'user', content: buildParseTextPrompt(body.text) }],
+				[
+					{
+						role: 'user',
+						content: buildParseTextPrompt(body.text, kbContext || undefined),
+					},
+				],
 				{ model: body.model as string | undefined },
 			);
 			const { items, dropped } = parseDrafts(raw);
@@ -180,6 +191,13 @@ export function createAiRouter(repo: TodoRepo): Router {
 			const truncated = candidates.length < openTasks.length;
 
 			const apiKey = await resolveUserKey(repo, userId);
+			// RAG：以候选任务前 10 条标题拼接（截 500 字）为查询（失败静默为空串）
+			const rankQuery = candidates
+				.slice(0, 10)
+				.map((t) => t.title)
+				.join('；')
+				.slice(0, 500);
+			const kbContext = await fetchRelevantContext(kb, apiKey, userId, rankQuery);
 			const raw = await chatJSON(
 				apiKey,
 				[
@@ -193,6 +211,7 @@ export function createAiRouter(repo: TodoRepo): Router {
 								dueDate: t.dueDate,
 								overdue: t.dueDate !== undefined && t.dueDate < today,
 							})),
+							kbContext || undefined,
 						),
 					},
 				],
