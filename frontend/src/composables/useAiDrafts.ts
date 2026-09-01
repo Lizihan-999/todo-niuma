@@ -23,6 +23,14 @@ const reply = ref('');
 const dropped = ref(0);
 let nextKey = 1;
 
+/**
+ * 代际号（修复(p3) 在途请求跨账号残留）：
+ * clear()（账号切换/登出清零）会使代际 +1；拆解/识图请求在 await 前取 stamp()，
+ * 返回后 isCurrent(gen) 仍成立才允许写回单例，否则丢弃结果，
+ * 防止切换前已在途的慢请求（20~25s）把上一账号草稿写回给下一账号。
+ */
+let generation = 0;
+
 /** 'YYYY-MM-DD' 粗校验：后端同款格式，不合法的日期不随批次提交 */
 const DUE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -69,11 +77,22 @@ export function useAiDrafts() {
 		drafts.value = drafts.value.filter((d) => d.key !== key);
 	}
 
-	/** 清空（上架成功后 / 换一轮拆解前） */
+	/** 清空（上架成功后 / 换一轮拆解前 / 账号切换）；同时推进代际使在途请求结果作废 */
 	function clear(): void {
+		generation += 1;
 		drafts.value = [];
 		reply.value = '';
 		dropped.value = 0;
+	}
+
+	/** 取当前代际号（在 await 前调用） */
+	function stamp(): number {
+		return generation;
+	}
+
+	/** 代际是否仍是当前（在 await 返回后调用）；false 表示期间发生过 clear，应丢弃结果 */
+	function isCurrent(gen: number): boolean {
+		return gen === generation;
 	}
 
 	/** 合法 = 勾选 且 标题非空 且（若有）截止日期格式正确 */
@@ -119,6 +138,8 @@ export function useAiDrafts() {
 		toggleChecked,
 		remove,
 		clear,
+		stamp,
+		isCurrent,
 		submitChecked,
 	};
 }

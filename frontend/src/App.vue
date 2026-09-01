@@ -275,10 +275,14 @@ async function handleRemove(task: Task): Promise<void> {
 /** 三期·任务沉淀：完成态火种按钮把这条活送进知识库（fire-and-toast，不阻塞主流程） */
 async function handleSinkTask(task: Task): Promise<void> {
 	try {
+		// 修复(p3)：任务标题上限 200/描述上限 2000，与知识库上限（title ≤80、content ≤2000）不匹配，
+		// 长任务沉淀会注定 400——发送前裁剪；内容用原始完整标题拼接后再截，保证长标题不丢前文
+		const title = task.title.slice(0, 80);
+		const content = (task.description ? `${task.title}\n${task.description}` : task.title).slice(0, 2000);
 		await kbApi.create({
 			source: 'task',
-			title: task.title,
-			content: task.description ? `${task.title}\n${task.description}` : task.title,
+			title,
+			content,
 			sourceRef: task.id,
 		});
 		showToast('这活已沉淀进知识库，军师记小本本了 📚');

@@ -188,6 +188,8 @@ const {
 	setDueDate,
 	toggleChecked,
 	remove: removeDraft,
+	stamp,
+	isCurrent,
 	submitChecked,
 } = useAiDrafts();
 
@@ -211,8 +213,11 @@ async function handleParseText(): Promise<void> {
 		return;
 	}
 	parsing.value = true;
+	// 修复(p3) 代际守卫：await 前取代际，期间账号切换（清零推进代际）则返回后整体丢弃，不写回单例
+	const gen = stamp();
 	try {
 		const result = await aiApi.parseText({ text, model: textModelParam() });
+		if (!isCurrent(gen)) return;
 		loadDrafts(result.items, result.reply, result.dropped);
 		textInput.value = '';
 		if (result.items.length === 0) emit('error', '军师没从里面拆出活来，换个说法再试 🤔');
@@ -261,8 +266,11 @@ async function handleParseImage(): Promise<void> {
 		return;
 	}
 	imageBusy.value = true;
+	// 修复(p3) 代际守卫：同文本拆解，跨账号的迟到识图结果一律丢弃
+	const gen = stamp();
 	try {
 		const result = await aiApi.parseImage({ image: imageDataUrl.value, model: visionModelParam() });
+		if (!isCurrent(gen)) return;
 		loadDrafts(result.items, result.reply, result.dropped);
 		// 三期加性字段：后端可能不回 readText；非空才亮「存入知识库」按钮
 		lastReadText.value =
@@ -277,14 +285,25 @@ async function handleParseImage(): Promise<void> {
 	}
 }
 
+/** 知识库单条内容长度上限（后端 kb-validate 同款，前端先行裁剪避免注定 400） */
+const KB_CONTENT_MAX = 2000;
+
 /** 三期·图片文字入库：把识图读出的全文存进知识库（仅 readText 非空时按钮可见） */
 async function handleSaveReadText(): Promise<void> {
-	const content = lastReadText.value;
-	if (!content) return;
+	const raw = lastReadText.value;
+	if (!raw) return;
+	// 修复(p3)：识图全文无长度约束——入库前裁到知识库上限，截断时成功提示注明
+	const truncated = raw.length > KB_CONTENT_MAX;
+	const content = raw.slice(0, KB_CONTENT_MAX);
 	kbSavingText.value = true;
 	try {
 		await kbApi.create({ source: 'image', content });
-		emit('error', '图上文字已存进知识库，军师又攒一笔 📚');
+		emit(
+			'error',
+			truncated
+				? `图上文字已存进知识库（超长已截取前 ${KB_CONTENT_MAX} 字），军师又攒一笔 📚`
+				: '图上文字已存进知识库，军师又攒一笔 📚',
+		);
 	} catch (err) {
 		// 409 内容重复：给「存过啦」类提示，其余走统一分流（402 钥匙引导/401 回登录态）
 		if (err instanceof ApiError && err.status === 409) {
@@ -330,8 +349,8 @@ function applyRanking(): void {
 /* ---------------- 一键上架 ---------------- */
 
 async function handleSubmitDrafts(): Promise<void> {
-	// 修复(p3)：一键上架补钥匙锁——与三 Tab 主按钮同款 guardKey，未配钥匙只引导不发请求
-	if (guardKey()) return;
+	// 修复(p3)：上架只调 taskApi.batch，不消费 AI 钥匙——不挂钥匙锁（删除钥匙不得锁死既有草稿）；
+	// 跨账号残留草稿由 useAiDrafts 代际守卫覆盖，无需在此拦截
 	try {
 		const count = await submitChecked();
 		if (count > 0) {
@@ -579,8 +598,8 @@ async function handleSubmitDrafts(): Promise<void> {
 				</ul>
 
 				<button
+					v-if="drafts.length"
 					class="btn btn--green ai-full"
-					:class="{ 'btn--keylocked': keyGuideVisible }"
 					type="button"
 					:disabled="submitting"
 					@click="handleSubmitDrafts()"
