@@ -6,6 +6,11 @@
     },
     "backend": {
       "root": "backend",
+      "functions": {
+        "src/app.ts": {
+          "maxDuration": 300
+        }
+      },
       "entrypoint": "src/app.ts"
     }
   },
