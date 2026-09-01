@@ -64,6 +64,12 @@ function jsonbParam(value: unknown): string | null {
 	return value === undefined || value === null ? null : JSON.stringify(value);
 }
 
+/** 四期阶段7：会话累计 token 用量（GET /api/chat/sessions/:id 的加性顶层字段 usage） */
+export interface SessionUsage {
+	tokensIn: number;
+	tokensOut: number;
+}
+
 export class ChatRepo {
 	/** 新建会话（RETURNING 自检：写后必须能读回） */
 	async createSession(userId: string, title?: string): Promise<ChatSession> {
@@ -197,5 +203,25 @@ export class ChatRepo {
 		)) as Row[];
 		rows.reverse();
 		return rows.map(toMessage);
+	}
+
+	/**
+	 * 四期阶段7（加性）：会话累计 token 用量——单条 SQL SUM 聚合，NULL 记 0。
+	 * tokens_in/out 由 persistOutcome 在每轮 assistant 消息上真实落库，此处只做读侧聚合，
+	 * 不新建账本表、不写任何数据；会话归属已由上游 getSession(userId, id) 校验。
+	 */
+	async sumUsage(sessionId: string): Promise<SessionUsage> {
+		const rows = (await withRetry(
+			(sql) => sql`
+			SELECT COALESCE(SUM(tokens_in), 0)::int AS tokens_in,
+			       COALESCE(SUM(tokens_out), 0)::int AS tokens_out
+			FROM chat_messages WHERE session_id = ${sessionId}`,
+		)) as Row[];
+		const row = rows[0] ?? {};
+		const toInt = (v: unknown): number => {
+			const n = Number(v ?? 0);
+			return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+		};
+		return { tokensIn: toInt(row.tokens_in), tokensOut: toInt(row.tokens_out) };
 	}
 }

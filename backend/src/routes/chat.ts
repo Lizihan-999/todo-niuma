@@ -378,7 +378,10 @@ export function createChatRouter(repo: TodoRepo): Router {
 				return;
 			}
 			const messages = await chatRepo.listMessages(id, { limit: HISTORY_LIMIT });
-			res.json({ ...session, messages });
+			// 四期阶段7（加性）：会话累计 token 用量（单条 SQL SUM），供前端换算「本次对话约 ¥x.xxxx」。
+			// 既有字段（展开的 session 与 messages）一字不动，老前端读到多出来的 usage 也不受影响。
+			const usage = await chatRepo.sumUsage(id);
+			res.json({ ...session, messages, usage });
 		} catch (err) {
 			next(err);
 		}

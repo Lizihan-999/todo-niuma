@@ -8,6 +8,7 @@ import {
 	type ChatToolTrace,
 	type ChatUsage,
 	type ChatJsonReply,
+	type SessionUsage,
 } from '@/api/client';
 
 /**
@@ -27,6 +28,13 @@ const streamContent = ref('');
 const toolEvents = ref<Array<{ type: string; name: string; brief: string }>>([]);
 /** 最近一次对话的 usage */
 const usage = ref<ChatUsage | null>(null);
+/**
+ * 四期阶段7：当前会话累计 token（费用可视化的唯一数据源）。
+ * 切换会话 ← 后端 GET /sessions/:id 的加性 usage 字段（SQL SUM）；
+ * 本轮结束 ← SSE done 帧 / JSON 模式的 usage 增量累加；
+ * 新对话、删当前会话、登出、切换账号一律清零（接入既有代际守卫，绝不跨账号残留）。
+ */
+const sessionUsage = ref<SessionUsage | null>(null);
 const loadingSessions = ref(false);
 const loadingMessages = ref(false);
 const error = ref('');
@@ -59,6 +67,7 @@ function clear(): void {
 	streamContent.value = '';
 	toolEvents.value = [];
 	usage.value = null;
+	sessionUsage.value = null;
 	loadingSessions.value = false;
 	loadingMessages.value = false;
 	error.value = '';
@@ -88,9 +97,17 @@ async function selectSession(id: string): Promise<void> {
 	messages.value = [];
 	streamContent.value = '';
 	toolEvents.value = [];
+	sessionUsage.value = null;
 	try {
 		const data = await chatApi.getSession(id);
 		messages.value = data.messages;
+		// 四期阶段7：切换会话直接吃后端聚合好的累计 token（加性字段，缺失按 0 计）
+		sessionUsage.value = {
+			tokensIn: data.usage?.tokensIn ?? 0,
+			tokensOut: data.usage?.tokensOut ?? 0,
+		};
+		// 上一会话「最近一轮」的 usage 不属于本会话，清零避免 token/费用串台
+		usage.value = null;
 	} catch (err) {
 		error.value = err instanceof Error ? err.message : '消息加载翻车';
 		throw err;
@@ -107,6 +124,9 @@ async function removeSession(id: string): Promise<void> {
 		messages.value = [];
 		streamContent.value = '';
 		toolEvents.value = [];
+		// 四期阶段7：会话都没了，累计费用自然归零
+		usage.value = null;
+		sessionUsage.value = null;
 	}
 }
 
@@ -116,6 +136,8 @@ function newSession(): void {
 	streamContent.value = '';
 	toolEvents.value = [];
 	usage.value = null;
+	// 四期阶段7：新对话从零起账
+	sessionUsage.value = null;
 	error.value = '';
 }
 
@@ -192,7 +214,14 @@ function handleFrame(frame: SSEFrame, gen: number): 'continue' | 'done' | 'error
 			streamContent.value = '';
 			toolEvents.value = [];
 			currentSessionId.value = sessionId;
-			if (u) usage.value = u;
+			if (u) {
+				usage.value = u;
+				// 四期阶段7：本轮 usage 增量累加到会话累计（与后端 SUM 同口径：只算 assistant 轮）
+				sessionUsage.value = {
+					tokensIn: (sessionUsage.value?.tokensIn ?? 0) + (u.prompt_tokens ?? 0),
+					tokensOut: (sessionUsage.value?.tokensOut ?? 0) + (u.completion_tokens ?? 0),
+				};
+			}
 			streaming.value = false;
 			return 'done';
 		}
@@ -272,7 +301,14 @@ async function send(message: string, model?: string): Promise<void> {
 				},
 			];
 			currentSessionId.value = json.sessionId;
-			usage.value = json.usage;
+			if (json.usage) {
+				usage.value = json.usage;
+				// 四期阶段7：JSON 模式（AGENT_STREAM=off）同样累加会话累计
+				sessionUsage.value = {
+					tokensIn: (sessionUsage.value?.tokensIn ?? 0) + (json.usage.prompt_tokens ?? 0),
+					tokensOut: (sessionUsage.value?.tokensOut ?? 0) + (json.usage.completion_tokens ?? 0),
+				};
+			}
 			streaming.value = false;
 			// 刷新会话列表
 			void fetchSessions().catch(() => {});
@@ -318,7 +354,14 @@ async function send(message: string, model?: string): Promise<void> {
 			if (currentSessionId.value) {
 				try {
 					const data = await chatApi.getSession(currentSessionId.value);
-					if (isCurrent(gen)) messages.value = data.messages;
+					if (isCurrent(gen)) {
+						messages.value = data.messages;
+						// 四期阶段7：断流重载时以后端 SUM 为准校正累计 token
+						sessionUsage.value = {
+							tokensIn: data.usage?.tokensIn ?? 0,
+							tokensOut: data.usage?.tokensOut ?? 0,
+						};
+					}
 				} catch { /* 重载失败静默 */ }
 			}
 			void fetchSessions().catch(() => {});
@@ -362,6 +405,7 @@ export function useChat() {
 		streamContent,
 		toolEvents,
 		usage,
+		sessionUsage,
 		loadingSessions,
 		loadingMessages,
 		error,

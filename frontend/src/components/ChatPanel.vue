@@ -5,6 +5,7 @@ import { ApiError, isUnauthorizedError } from '@/api/client';
 import { useChat } from '@/composables/useChat';
 import { useProfile } from '@/composables/useProfile';
 import { useVoiceInput } from '@/composables/useVoiceInput';
+import { estimateCost, formatCny, formatTokens } from '@/utils/tokenBudget';
 
 const emit = defineEmits<{
 	close: [];
@@ -52,6 +53,7 @@ const {
 	streamContent,
 	toolEvents,
 	usage,
+	sessionUsage,
 	loadingSessions,
 	loadingMessages,
 	error: chatError,
@@ -174,6 +176,36 @@ const usageText = computed(() => {
 	if (!usage.value) return '';
 	const total = usage.value.prompt_tokens + usage.value.completion_tokens;
 	return `约 ${total} tokens`;
+});
+
+/* ---------------- 四期阶段7：费用可视化 ---------------- */
+
+/**
+ * 本次对话（当前会话）累计花费。
+ * 数据源 = useChat 的 sessionUsage（切会话吃后端 SQL SUM，本轮结束吃 SSE done 的 usage 增量）；
+ * 单价 = 前端静态牌价表 utils/tokenBudget.ts（零依赖、不触网、无密钥、不建账本服务、不落新表）。
+ * 服务端未回传模型 id，故按本项目默认档计价并把 estimated 置真，UI 明确标注「估算」。
+ */
+const costInfo = computed(() => {
+	const s = sessionUsage.value;
+	if (!s || (s.tokensIn <= 0 && s.tokensOut <= 0)) return null;
+	return estimateCost(s.tokensIn, s.tokensOut);
+});
+
+const costText = computed(() => (costInfo.value ? `本次对话约 ${formatCny(costInfo.value.cny)}` : ''));
+
+/** 累计 token：↑输入 ↓输出（k/M 缩写，如 ↑1.2k ↓0.3k） */
+const costTokensText = computed(() =>
+	costInfo.value
+		? `↑${formatTokens(costInfo.value.tokensIn)} ↓${formatTokens(costInfo.value.tokensOut)}`
+		: '',
+);
+
+/** 悬浮显示完整算式，方便用户（和评审）复核金额怎么来的 */
+const costTitle = computed(() => {
+	const c = costInfo.value;
+	if (!c) return '';
+	return `${c.model} 牌价：输入 ${c.tokensIn}/1000 × ¥${c.inputPerK} + 输出 ${c.tokensOut}/1000 × ¥${c.outputPerK} = ¥${c.cny}`;
 });
 
 /* ---------------- 工具轨迹折叠 ---------------- */
@@ -414,6 +446,12 @@ function formatTime(iso: string): string {
 							<span class="chat-voice-text">🎙️ {{ voiceErrorText }}</span>
 							<button class="btn btn--mini" type="button" @click="cancelVoice()">知道了</button>
 						</template>
+					</div>
+					<!-- 四期阶段7：费用可视化（本次对话累计花费 + ↑↓累计 token），纯前端牌价换算 -->
+					<div v-if="costText" class="chat-cost" :title="costTitle">
+						<span class="chat-cost-money">💸 {{ costText }}</span>
+						<span v-if="costTokensText" class="chat-cost-tokens">{{ costTokensText }}</span>
+						<span v-if="costInfo?.estimated" class="chat-cost-est">估算</span>
 					</div>
 					<div v-if="usageText" class="chat-usage">{{ usageText }}</div>
 					<div class="chat-input-row">

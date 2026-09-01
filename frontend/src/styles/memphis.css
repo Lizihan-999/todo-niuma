@@ -2628,3 +2628,45 @@ textarea.input {
 		transform: rotate(360deg);
 	}
 }
+
+/* ============ 四期阶段7：费用可视化（Memphis 撞色延续） ============ */
+
+/* 花费行：绿色钞票卡，与既有 .chat-usage 同排布但更抢眼一点 */
+.chat-cost {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 6px;
+	padding: 4px 10px;
+	border: 3px solid var(--ink);
+	border-radius: 5px 14px 5px 14px;
+	background: #eafff2;
+	box-shadow: 4px 4px 0 var(--ink);
+	font-family: var(--font-body);
+	font-size: 12px;
+	color: var(--ink);
+}
+
+.chat-cost-money {
+	font-family: var(--font-display);
+	font-size: 14px;
+	letter-spacing: 0.5px;
+}
+
+.chat-cost-tokens {
+	padding: 1px 6px;
+	border: 2px solid var(--ink);
+	border-radius: 8px 3px 8px 3px;
+	background: var(--yellow);
+	font-variant-numeric: tabular-nums;
+}
+
+/* 「估算」小旗子：牌价兜底/模型未知时挂出来，账可以粗但不能装精确 */
+.chat-cost-est {
+	padding: 1px 6px;
+	border: 2px dashed var(--ink);
+	border-radius: 3px 8px 3px 8px;
+	background: var(--paper);
+	color: var(--ink);
+	opacity: 0.85;
+}

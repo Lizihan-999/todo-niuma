@@ -391,16 +391,48 @@ export interface CareResponse {
 	care: CarePayload | null;
 }
 
+/** 四期阶段7：会话累计 token 用量（后端 GET /sessions/:id 的加性顶层字段） */
+export interface SessionUsage {
+	tokensIn: number;
+	tokensOut: number;
+}
+
+/**
+ * GET /api/chat/sessions/:id 响应体。
+ * 后端把会话字段展开在顶层（{ ...session, messages, usage }），故这里保留可选的 session 包裹位
+ * 以兼容历史声明，并用索引签名承接展开的会话字段；usage 为四期阶段7 加性字段，缺失容忍。
+ */
+export interface ChatSessionDetail {
+	session?: ChatSession;
+	messages: ChatMessage[];
+	usage?: SessionUsage;
+	[key: string]: unknown;
+}
+
 export const chatApi = {
-	/** 会话列表（updatedAt 倒序） */
+	/**
+	 * 会话列表（最近活跃倒序）。
+	 * 四期阶段7 修复：后端 GET /api/chat/sessions 返回的是**裸数组**（阶段4 契约），
+	 * 旧实现取 data.sessions 会得到 undefined，进而打穿 ChatPanel 模板里的 sessions.length
+	 * （渲染期 TypeError → 面板空白）。这里两种形态都吃（裸数组 / { sessions } 包裹），
+	 * 并把后端的 lastActiveAt 归一到 ChatSession.updatedAt，使侧栏时间不再恒为空。
+	 * 返回类型与调用方语义完全不变。
+	 */
 	async listSessions(): Promise<ChatSession[]> {
-		const data = await request<{ sessions: ChatSession[] }>('/api/chat/sessions');
-		return data.sessions;
+		const data = await request<ChatSession[] | { sessions?: ChatSession[] }>('/api/chat/sessions');
+		const list = Array.isArray(data) ? data : (data.sessions ?? []);
+		return list.map((s) => ({
+			...s,
+			updatedAt: s.updatedAt ?? (s as { lastActiveAt?: string }).lastActiveAt ?? s.createdAt,
+		}));
 	},
 
-	/** 单会话详情 + 最近 40 条消息（时间正序） */
-	async getSession(id: string): Promise<{ session: ChatSession; messages: ChatMessage[] }> {
-		return request<{ session: ChatSession; messages: ChatMessage[] }>(`/api/chat/sessions/${id}`);
+	/**
+	 * 单会话详情 + 最近 40 条消息（时间正序）。
+	 * 四期阶段7 加性变更：顶层多一个 usage（会话累计 token），既有字段与调用方式不变。
+	 */
+	async getSession(id: string): Promise<ChatSessionDetail> {
+		return request<ChatSessionDetail>(`/api/chat/sessions/${id}`);
 	},
 
 	/** 删除会话 */
