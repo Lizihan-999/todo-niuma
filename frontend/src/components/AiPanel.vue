@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue';
 
 import type { Priority, Task } from '@todo/shared';
 
-import { aiApi, ApiError, isUnauthorizedError } from '@/api/client';
+import { aiApi, ApiError, isUnauthorizedError, kbApi } from '@/api/client';
 import { useAiDrafts } from '@/composables/useAiDrafts';
 import { useProfile } from '@/composables/useProfile';
 import { compressImage } from '@/utils/imageCompress';
@@ -228,6 +228,10 @@ async function handleParseText(): Promise<void> {
 const imagePreview = ref('');
 const imageDataUrl = ref('');
 const imageBusy = ref(false);
+/** 三期：最近一次识图读出的文字全文（非空才亮「存入知识库」按钮）；后端加性字段，容忍缺失 */
+const lastReadText = ref('');
+/** 三期：识图文字入库进行中 */
+const kbSavingText = ref(false);
 
 async function handlePickImage(event: Event): Promise<void> {
 	const input = event.target as HTMLInputElement;
@@ -236,6 +240,8 @@ async function handlePickImage(event: Event): Promise<void> {
 	if (!file) return;
 	imagePreview.value = '';
 	imageDataUrl.value = '';
+	// 三期：换图即作废上一张的识图文字，杜绝旧 readText 误入库
+	lastReadText.value = '';
 	imageBusy.value = true;
 	try {
 		const dataUrl = await compressImage(file);
@@ -258,6 +264,9 @@ async function handleParseImage(): Promise<void> {
 	try {
 		const result = await aiApi.parseImage({ image: imageDataUrl.value, model: visionModelParam() });
 		loadDrafts(result.items, result.reply, result.dropped);
+		// 三期加性字段：后端可能不回 readText；非空才亮「存入知识库」按钮
+		lastReadText.value =
+			typeof result.readText === 'string' && result.readText.trim() ? result.readText.trim() : '';
 		imagePreview.value = '';
 		imageDataUrl.value = '';
 		if (result.items.length === 0) emit('error', '军师看图没拆出活来，换张再试 🖼️');
@@ -265,6 +274,26 @@ async function handleParseImage(): Promise<void> {
 		fail(err);
 	} finally {
 		imageBusy.value = false;
+	}
+}
+
+/** 三期·图片文字入库：把识图读出的全文存进知识库（仅 readText 非空时按钮可见） */
+async function handleSaveReadText(): Promise<void> {
+	const content = lastReadText.value;
+	if (!content) return;
+	kbSavingText.value = true;
+	try {
+		await kbApi.create({ source: 'image', content });
+		emit('error', '图上文字已存进知识库，军师又攒一笔 📚');
+	} catch (err) {
+		// 409 内容重复：给「存过啦」类提示，其余走统一分流（402 钥匙引导/401 回登录态）
+		if (err instanceof ApiError && err.status === 409) {
+			emit('error', '这条已经存过啦，军师记性好着呢 😅');
+			return;
+		}
+		fail(err);
+	} finally {
+		kbSavingText.value = false;
 	}
 }
 
@@ -444,6 +473,16 @@ async function handleSubmitDrafts(): Promise<void> {
 					@click="handleParseImage()"
 				>
 					{{ imageBusy ? '军师开眼读图中…' : '军师识图 🔍' }}
+				</button>
+				<!-- 三期：识图读出文字（readText 非空）时提供一键存入知识库 -->
+				<button
+					v-if="lastReadText"
+					class="btn btn--green ai-full"
+					type="button"
+					:disabled="kbSavingText"
+					@click="handleSaveReadText()"
+				>
+					{{ kbSavingText ? '军师誊抄入库中…' : '存入知识库 📚' }}
 				</button>
 			</section>
 

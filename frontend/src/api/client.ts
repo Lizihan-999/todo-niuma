@@ -199,6 +199,8 @@ export interface AiParseResult {
 	items: AiDraftTask[];
 	reply: string;
 	dropped: number;
+	/** 三期加性变更：识图时后端附带上读出的文字全文，仅 parse-image 可能有、容忍缺失 */
+	readText?: string;
 }
 
 export interface AiRankEntry {
