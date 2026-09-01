@@ -213,6 +213,11 @@ export interface AiRankResult {
 	truncated: boolean;
 }
 
+/** 四期阶段7：语音转写响应（识别为空回 text: ''，不是错误） */
+export interface AiTranscribeResult {
+	text: string;
+}
+
 export const aiApi = {
 	models(): Promise<AiModelCatalog> {
 		return request<AiModelCatalog>('/api/ai/models');
@@ -235,6 +240,18 @@ export const aiApi = {
 	/** 排班：服务端直接读当前用户未完成任务 */
 	rank(input: { model?: string } = {}): Promise<AiRankResult> {
 		return request<AiRankResult>('/api/ai/rank', {
+			method: 'POST',
+			body: JSON.stringify(input),
+		});
+	},
+
+	/**
+	 * 四期阶段7 语音转写：audio = 16kHz/mono/16bit WAV 的 base64（≤60 秒）。
+	 * 400 音频非法/超长/模型越界（含 AI_KEY_INVALID 钥匙被上游拒）；402 AI_KEY_REQUIRED 无钥匙；
+	 * 503 上游异常或 AI_ASR=off；504 上游超时。全部沿用既有错误语义，调用方按既有 fail() 分流。
+	 */
+	transcribe(input: { audio: string; model?: string }): Promise<AiTranscribeResult> {
+		return request<AiTranscribeResult>('/api/ai/transcribe', {
 			method: 'POST',
 			body: JSON.stringify(input),
 		});

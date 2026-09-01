@@ -8,6 +8,7 @@ import {
 	listModels,
 	type AiError,
 } from '../ai/client.js';
+import { getAsrModelOptions, transcribe } from '../ai/asr.js';
 import { fetchRelevantContext } from '../ai/knowledge.js';
 import { decryptKey } from '../ai/secrets.js';
 import { extractJSON, parseDrafts, parseRanking } from '../ai/parse.js';
@@ -24,6 +25,25 @@ const RANK_MAX_TASKS = 60;
 
 /** 识图 dataUrl 白名单前缀 */
 const IMAGE_DATA_URL_PREFIXES = ['data:image/jpeg;base64,', 'data:image/png;base64,'];
+
+/** 四期阶段7 语音转写：data URL 前缀只放行 wav（其余格式上游不收，前端也不会产出） */
+const AUDIO_DATA_URL_PREFIX = 'data:audio/wav;base64,';
+
+/**
+ * base64 长度硬顶：60s × 16000Hz × 2Byte = 1.92MB → base64 ≈ 2.56M 字符；
+ * 取 3.5M 字符（约 82 秒音频）作上限，既给前端 60s 限制留余量，
+ * 又稳落在 /api/ai 已挂的 express.json({ limit: '4mb' }) 与 Vercel 4.5MB 请求体硬上限之内。
+ */
+const TRANSCRIBE_BASE64_MAX = 3_500_000;
+
+/** base64 长度下限：44 字节 WAV 头编码后约 60 字符，低于此等于压根没录到声音 */
+const TRANSCRIBE_BASE64_MIN = 64;
+
+/** 文案里的录音时长上限（与前端 useVoiceInput 的 MAX_RECORD_SECONDS 对齐） */
+const TRANSCRIBE_MAX_SECONDS = 60;
+
+/** 合法 base64 字符集（允许尾部 = 填充；data URL 前缀已在前面剥离） */
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const PRIORITY_RANK: Record<Task['priority'], number> = { low: 1, medium: 2, high: 3 };
 
@@ -220,6 +240,59 @@ export function createAiRouter(repo: TodoRepo): Router {
 
 			const validIds = new Set(openTasks.map((t) => t.id));
 			res.json({ ranking: parseRanking(raw, validIds), truncated });
+		} catch (err) {
+			next(err);
+		}
+	});
+
+	// POST /api/ai/transcribe —— 四期阶段7 语音输入：base64 WAV(16kHz/mono/16bit) → 文字。
+	// 响应契约：200 { "text": string }（识别为空回 { "text": "" }，不是错误）。
+	// 错误语义零新增：400 音频非法/超长/模型越界（含 AI_KEY_INVALID）、402 AI_KEY_REQUIRED、
+	// 503 上游异常或 AI_ASR=off 逃生门、504 上游超时。
+	// body 体积：/api/ai 挂载时已是 express.json({ limit: '4mb' })，60s 录音 base64 ≈2.56MB，
+	// 故本端点无需改动 app.ts 的全局/路由级限制（最小侵入），且不超过 Vercel 4.5MB。
+	router.post('/transcribe', async (req: Request, res: Response, next) => {
+		// AI_ASR=off 逃生门（与 AI_RAG/AI_HYBRID/AI_RERANK/AI_CARE 同款读法）：503 静默降级
+		if (process.env.AI_ASR === 'off') {
+			res.status(503).json({ error: '语音输入今天歇工（AI_ASR=off），先手打吧 ⌨️' });
+			return;
+		}
+		const body = readBody(req);
+
+		const raw = body.audio;
+		if (typeof raw !== 'string' || raw.trim() === '') {
+			res.status(400).json({ error: 'audio 得先录一段吧（base64 WAV 非空字符串）' });
+			return;
+		}
+		// 容忍 data:audio/wav;base64, 前缀形态（前端传纯 base64，此处只做防御性剥离）
+		let base64 = raw.trim();
+		if (base64.startsWith('data:')) {
+			if (!base64.startsWith(AUDIO_DATA_URL_PREFIX)) {
+				res.status(400).json({ error: 'audio 必须是 data:audio/wav;base64, 开头的录音' });
+				return;
+			}
+			base64 = base64.slice(AUDIO_DATA_URL_PREFIX.length);
+		}
+		if (base64.length > TRANSCRIBE_BASE64_MAX) {
+			res.status(400).json({
+				error: `录音太长了，${TRANSCRIBE_MAX_SECONDS} 秒以内，军师记不住`,
+			});
+			return;
+		}
+		if (base64.length < TRANSCRIBE_BASE64_MIN || !BASE64_RE.test(base64)) {
+			res.status(400).json({ error: 'audio 不是合法的 base64 录音，军师解码翻车了 🫠' });
+			return;
+		}
+		const modelError = checkModel(body, getAsrModelOptions());
+		if (modelError) {
+			res.status(400).json({ error: modelError });
+			return;
+		}
+
+		try {
+			const apiKey = await resolveUserKey(repo, requestUserId(req));
+			const result = await transcribe(apiKey, base64, { model: body.model as string | undefined });
+			res.json({ text: result.text });
 		} catch (err) {
 			next(err);
 		}

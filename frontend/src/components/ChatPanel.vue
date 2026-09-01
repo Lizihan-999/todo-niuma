@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import { ApiError, isUnauthorizedError } from '@/api/client';
 import { useChat } from '@/composables/useChat';
 import { useProfile } from '@/composables/useProfile';
+import { useVoiceInput } from '@/composables/useVoiceInput';
 
 const emit = defineEmits<{
 	close: [];
@@ -90,6 +91,59 @@ function handleKeydown(e: KeyboardEvent): void {
 	}
 }
 
+/* ---------------- 四期阶段7：语音输入 ---------------- */
+
+const {
+	voiceSupported,
+	voiceStatus,
+	voiceErrorText,
+	voiceSeconds,
+	voiceTranscript,
+	voiceLastError,
+	startVoice,
+	stopVoice,
+	cancelVoice,
+	consumeTranscript,
+	consumeError,
+	resetVoice,
+} = useVoiceInput();
+
+const voiceRecording = computed(() => voiceStatus.value === 'recording');
+const voiceUploading = computed(() => voiceStatus.value === 'uploading');
+/** 军师思考中/听写中不给点麦克风，避免两路上游打架 */
+const micDisabled = computed(() => streaming.value || voiceUploading.value);
+
+const micLabel = computed(() => {
+	if (voiceUploading.value) return '军师听写中…';
+	if (voiceRecording.value) return `正在录音 ${voiceSeconds.value}s，点一下收针`;
+	return '语音输入（最长 60 秒，识别后可编辑再发送）';
+});
+
+/** 麦克风主按钮：空闲 → 开始录音；录音中 → 收针送识别 */
+function handleMic(): void {
+	if (micDisabled.value) return;
+	if (voiceRecording.value) {
+		void stopVoice();
+		return;
+	}
+	void startVoice();
+}
+
+/** 识别结果只填进输入框（绝不自动发送）：让用户改完再发，超长按 MSG_MAX 截断 */
+watch(voiceTranscript, (text) => {
+	if (text === null) return;
+	inputText.value = (inputText.value + text).slice(0, MSG_MAX);
+	consumeTranscript();
+	void nextTick(() => inputRef.value?.focus());
+});
+
+/** 语音失败统一交给既有 fail() 分流：402 开设置中心配钥匙、其余 toast 提示改手输 */
+watch(voiceLastError, (err) => {
+	if (!err) return;
+	consumeError();
+	fail(err);
+});
+
 /* ---------------- 会话操作 ---------------- */
 
 async function handleSelectSession(id: string): Promise<void> {
@@ -155,6 +209,13 @@ onMounted(async () => {
 	} catch (err) {
 		if (isUnauthorizedError(err)) emit('unauthorized');
 	}
+});
+
+/* ---------------- 卸载清理（四期阶段7） ---------------- */
+
+onBeforeUnmount(() => {
+	// 面板关闭时若还在录音：立刻释放麦克风（指示灯熄灭），不产生任何请求
+	resetVoice();
 });
 
 /* ---------------- 时间格式化 ---------------- */
@@ -329,6 +390,31 @@ function formatTime(iso: string): string {
 
 				<!-- 底部输入区 -->
 				<footer class="chat-input-area">
+					<!-- 四期阶段7：语音状态条（录音可视化 + 取消 + 失败提示） -->
+					<div
+						v-if="voiceStatus !== 'idle' || voiceErrorText"
+						class="chat-voice"
+						:class="`chat-voice--${voiceStatus}`"
+						role="status"
+					>
+						<template v-if="voiceRecording">
+							<span class="chat-voice-dot" aria-hidden="true"></span>
+							<span class="chat-voice-text">
+								正在录音 {{ voiceSeconds }}/60 秒，说完点麦克风收针
+							</span>
+							<button class="btn btn--mini btn--danger" type="button" @click="cancelVoice()">
+								取消 ✕
+							</button>
+						</template>
+						<template v-else-if="voiceUploading">
+							<span class="chat-voice-spinner" aria-hidden="true">⚙️</span>
+							<span class="chat-voice-text">军师听写中…（{{ voiceSeconds }} 秒录音）</span>
+						</template>
+						<template v-else-if="voiceErrorText">
+							<span class="chat-voice-text">🎙️ {{ voiceErrorText }}</span>
+							<button class="btn btn--mini" type="button" @click="cancelVoice()">知道了</button>
+						</template>
+					</div>
 					<div v-if="usageText" class="chat-usage">{{ usageText }}</div>
 					<div class="chat-input-row">
 						<textarea
@@ -341,6 +427,18 @@ function formatTime(iso: string): string {
 							:disabled="streaming"
 							@keydown="handleKeydown"
 						></textarea>
+						<button
+							v-if="voiceSupported"
+							class="btn btn--pink chat-mic"
+							:class="{ recording: voiceRecording, uploading: voiceUploading }"
+							type="button"
+							:disabled="micDisabled"
+							:aria-label="micLabel"
+							:title="micLabel"
+							@click="handleMic()"
+						>
+							{{ voiceUploading ? '⏳' : voiceRecording ? '⏹' : '🎤' }}
+						</button>
 						<button
 							class="btn btn--yellow chat-send"
 							type="button"
