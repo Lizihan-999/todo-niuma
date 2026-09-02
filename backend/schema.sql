@@ -33,7 +33,7 @@ CREATE INDEX IF NOT EXISTS idx_kb_user ON kb_items(user_id);
 -- 四期阶段 1：陪伴型 Agent（会话 / 消息 / 用户记忆）
 CREATE TABLE IF NOT EXISTS chat_sessions (
   id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  title TEXT, summary TEXT, msg_count INT NOT NULL DEFAULT 0,
+  title TEXT, summary TEXT, msg_count INT NOT NULL DEFAULT 0, -- DEPRECATED（四期收尾修复轮 C2）：不再作权威计数，列保留不 DROP；真实计数以 chat_messages 行数为准
   last_active_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_chat_sessions_user ON chat_sessions(user_id, last_active_at DESC);
@@ -42,7 +42,9 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   role TEXT NOT NULL CHECK (role IN ('user','assistant','tool')),
   content TEXT NOT NULL, tool_calls JSONB,
   tokens_in INT, tokens_out INT,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- 四期收尾修复轮 C2（纯加性）：同批 created_at 相同的消息按 seq 稳定排序；GENERATED ALWAYS 列绝不出现在任何 INSERT 列表
+  seq BIGINT GENERATED ALWAYS AS IDENTITY
 );
 CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, created_at);
 CREATE TABLE IF NOT EXISTS user_memories (
@@ -58,4 +60,3 @@ CREATE INDEX IF NOT EXISTS idx_user_memories_user ON user_memories(user_id);
 -- CREATE INDEX idx_kb_embedding ON kb_items USING hnsw (embedding vector_cosine_ops);
 -- HNSW 逃生门（记忆向量同理，单用户 >5000 再启用）：
 -- CREATE INDEX idx_user_memories_embedding ON user_memories USING hnsw (embedding vector_cosine_ops);
--- CREATE INDEX idx_kb_embedding ON kb_items USING hnsw (embedding vector_cosine_ops);

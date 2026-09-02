@@ -224,6 +224,12 @@ console.log('[init-schema] (extra) CREATE TABLE chat_messages ... OK');
 await sql`CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, created_at)`;
 console.log('[init-schema] (extra) CREATE INDEX idx_chat_messages_session ... OK');
 
+// 四期收尾修复轮 C2（纯加性迁移，不动任何索引）：chat_messages 加 seq BIGINT GENERATED ALWAYS AS IDENTITY，
+// 消息顺序改由 (created_at DESC, seq DESC) 决定，消除同批 created_at 相同行的随机序。
+// 独立 tagged template（严禁 sql.unsafe()，该环境静默不落库）；对存量表幂等补列，GENERATED ALWAYS 列绝不出现在 INSERT。
+await sql`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS seq BIGINT GENERATED ALWAYS AS IDENTITY`;
+console.log('[init-schema] (extra) ALTER TABLE chat_messages ADD COLUMN seq ... OK');
+
 await sql`CREATE TABLE IF NOT EXISTS user_memories (
   id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   kind TEXT NOT NULL CHECK (kind IN ('fact','preference','observation','recap')),
@@ -284,7 +290,7 @@ const p4Cols = (await sql`
 	SELECT table_name, column_name FROM information_schema.columns
 	WHERE table_schema = 'public' AND (
 		(table_name = 'chat_sessions' AND column_name IN ('id','user_id','title','summary','msg_count','last_active_at'))
-		OR (table_name = 'chat_messages' AND column_name IN ('id','session_id','role','content','tool_calls','tokens_in','tokens_out','created_at'))
+		OR (table_name = 'chat_messages' AND column_name IN ('id','session_id','role','content','tool_calls','tokens_in','tokens_out','created_at','seq'))
 		OR (table_name = 'user_memories' AND column_name IN ('id','user_id','kind','content','content_hash','embedding','confidence','created_at'))
 		OR (table_name = 'users' AND column_name = 'last_care_at')
 	)`) as Array<{ table_name: string; column_name: string }>;
@@ -304,6 +310,7 @@ for (const required of [
 	'chat_messages.tokens_in',
 	'chat_messages.tokens_out',
 	'chat_messages.created_at',
+	'chat_messages.seq',
 	'user_memories.id',
 	'user_memories.user_id',
 	'user_memories.kind',
