@@ -2,7 +2,7 @@
  * 四期阶段 3：Agent 工具循环（Harness 核心）。
  * - while 上限 4 轮：chatTools → 有 toolCalls 就 Promise.all 并行执行（单工具 try/catch，
  *   错误序列化为 tool 结果喂回一次）→ 无 toolCalls 收敛返回；末轮（第 4 轮）强制不带 tools 直答。
- * - 整轮 AbortSignal 截止 240s（平台 300s 留余量）；超时/异常降级：用已获得的工具结果 + 历史
+ * - 整轮 AbortSignal 截止 200s（叠加路由层 265s 请求预算，平台 300s 留余量）；超时/异常降级：用已获得的工具结果 + 历史
  *   做一次无工具 chatPlain 收尾，附梗式说明，绝不向前端抛新错误语义。
  * - AI_AGENT=off 逃生门：直接单轮 chatPlain（普通陪聊，无工具）。
  * - onEvent 供 SSE 工具进度帧；onDelta 存在时最终答复走 chatStream 真流式（未流式的收敛答复
@@ -29,8 +29,8 @@ import {
 /** 循环轮数上限（前 3 轮可带工具，第 4 轮强制直答收尾） */
 export const MAX_AGENT_ROUNDS = 4;
 
-/** 整轮截止 240 秒（Vercel 函数 300s 上限留余量） */
-export const AGENT_DEADLINE_MS = 240_000;
+/** 整轮截止 200 秒（C5：从 240s 下调，叠加路由层 REQUEST_BUDGET_MS=265s 请求预算，双保险卡在 Vercel 300s 内） */
+export const AGENT_DEADLINE_MS = 200_000;
 
 /** 降级收尾的梗式说明（拼在兜底答复前） */
 const DEGRADE_NOTE = '（军师掐指一算：刚才掐算太久差点超时，这段是拿手头已有情报补的收尾，凑合看。）';
@@ -137,10 +137,14 @@ export async function runAgent(deps: AgentRunDeps): Promise<AgentResult> {
 	let reply = '';
 	let finalStreamed = false;
 
-	/** 降级收尾：已获工具结果 + 历史做一次无工具 chatPlain（不带已中止的信号，自带 20s 超时） */
+	/**
+	 * 降级收尾：已获工具结果 + 历史做一次无工具 chatPlain。
+	 * C5：降级路径必须带请求预算信号（此前故意丢弃是缺陷——预算耗尽后降级调用会一路挂到平台 300s 硬切）；
+	 * 叠加 chatPlain 自带的 20s 短超时，预算 / deadline signal 先到则立即中止。
+	 */
 	const degrade = async (original: unknown): Promise<AgentResult> => {
 		try {
-			const outcome = await chatPlain(deps.apiKey, messages, callOptsBase);
+			const outcome = await chatPlain(deps.apiKey, messages, { ...callOptsBase, signal });
 			addUsage(usageSum, outcome.usage);
 			const body = outcome.content !== '' ? outcome.content : EMPTY_REPLY_FALLBACK;
 			reply = `${DEGRADE_NOTE}\n${body}`;

@@ -55,6 +55,15 @@ const SUMMARY_MAX_CHARS = 300;
 /** SSE 心跳间隔（阶段 0 实测 15s 注释帧可保活长连接） */
 const HEARTBEAT_MS = 15_000;
 
+/** C5：单一请求级超时预算 265s——卡在 Vercel 函数 300s 硬上限内，贯通 runAgent + maybeSummarize（含降级路径） */
+const REQUEST_BUDGET_MS = 265_000;
+
+/** C5：摘要短调用自身超时 20s（叠加在请求预算之上，AbortSignal.any 取先到者） */
+const SUMMARIZE_TIMEOUT_MS = 20_000;
+
+/** C5：摘要失败退避重试一次的等待（与 client.ts / rerank.ts 同款 1s） */
+const SUMMARIZE_RETRY_BACKOFF_MS = 1_000;
+
 /** 会话 id 必须是 UUID：非 UUID 直进 SQL 会报 22P02 变成 500，前置拦截为 404 语义 */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -141,8 +150,29 @@ async function persistOutcome(
 }
 
 /**
+ * C5：摘要短调用——叠加请求预算 signal + 自身 20s 超时（AbortSignal.any 取先到者），
+ * 失败退避 1s 重试一次；若信号已中止（预算耗尽 / 客户端断连）则不再重试，直接抛给上层静默。
+ */
+async function callSummarizer(
+	apiKey: string,
+	prompt: AgentChatMessage[],
+	signal: AbortSignal,
+): Promise<string> {
+	const summarizeSignal = AbortSignal.any([signal, AbortSignal.timeout(SUMMARIZE_TIMEOUT_MS)]);
+	try {
+		const { content } = await chatPlain(apiKey, prompt, { signal: summarizeSignal });
+		return content;
+	} catch (firstErr) {
+		if (summarizeSignal.aborted) throw firstErr;
+		await new Promise((resolve) => setTimeout(resolve, SUMMARIZE_RETRY_BACKOFF_MS));
+		const { content } = await chatPlain(apiKey, prompt, { signal: summarizeSignal });
+		return content;
+	}
+}
+
+/**
  * msg_count 越过 24 倍数时当次请求内做一次摘要（Vercel 无 waitUntil，必须同步做完）。
- * chatPlain 短调用 → setSummary；任何失败静默（摘要不是主流程）。
+ * callSummarizer（预算+20s 超时，退避重试一次）→ setSummary；重试仍失败才静默（摘要不是主流程）。
  */
 async function maybeSummarize(
 	chatRepo: ChatRepo,
@@ -151,6 +181,7 @@ async function maybeSummarize(
 	prevCount: number,
 	newCount: number,
 	oldSummary: string | null,
+	signal: AbortSignal,
 ): Promise<void> {
 	if (Math.floor(newCount / SUMMARY_EVERY) <= Math.floor(prevCount / SUMMARY_EVERY)) return;
 	try {
@@ -160,7 +191,7 @@ async function maybeSummarize(
 			.map((r) => `${r.role === 'user' ? '主人' : '军师'}：${r.content}`)
 			.join('\n')
 			.slice(0, SUMMARIZE_TRANSCRIPT_MAX);
-		const { content } = await chatPlain(apiKey, [
+		const summarizePrompt: AgentChatMessage[] = [
 			{ role: 'system', content: SUMMARIZER_PROMPT },
 			{
 				role: 'user',
@@ -171,11 +202,13 @@ ${transcript}
 
 请输出压缩后的摘要。`,
 			},
-		]);
+		];
+		const content = await callSummarizer(apiKey, summarizePrompt, signal);
 		const summary = content.trim();
 		if (summary !== '') await chatRepo.setSummary(sessionId, summary.slice(0, SUMMARY_MAX_CHARS));
 	} catch {
-		// 失败静默：下轮越界会再试
+		// C5：callSummarizer 已退避重试一次仍失败才走到这里——静默（摘要非主流程，绝不阻断响应）。
+		// 原"下轮越界会再试"注释不成立：摘要仅在 msg_count 跨越 24 倍数时触发，并非每轮都跑。
 	}
 }
 
@@ -239,7 +272,13 @@ export function createChatRouter(repo: TodoRepo): Router {
 				session = await chatRepo.createSession(userId, body.message.trim().slice(0, 30));
 			}
 
-			// 用户消息落库 + 触达（msg_count +1）
+			// C5：请求级超时预算 + 客户端断连信号，AbortSignal.any 合成后贯通整条链路（off/SSE 两路共用）
+			const budget = AbortSignal.timeout(REQUEST_BUDGET_MS);
+			const disconnect = new AbortController();
+			res.on('close', () => disconnect.abort());
+			const requestSignal = AbortSignal.any([budget, disconnect.signal]);
+
+			// 用户消息落库 + 触达（msg_count += 本批真实行数，见 persistOutcome）
 			await chatRepo.addMessage(session.id, { role: 'user', content: body.message });
 			await chatRepo.touchSession(session.id);
 			// prevCount = 落库用户消息并 +1 触达后的会话计数；newCount 在 persistOutcome 后按本批真实行数（含 tool 行）累加，供 SUMMARY_EVERY 节奏判定
@@ -285,7 +324,7 @@ export function createChatRouter(repo: TodoRepo): Router {
 
 			// AGENT_STREAM=off 逃生门：整段 JSON
 			if (flagOff('AGENT_STREAM')) {
-				const result = await runAgent(runDeps);
+				const result = await runAgent({ ...runDeps, signal: requestSignal });
 				await persistOutcome(chatRepo, session.id, result);
 				await maybeSummarize(
 					chatRepo,
@@ -294,6 +333,7 @@ export function createChatRouter(repo: TodoRepo): Router {
 					prevCount,
 					prevCount + result.toolTrace.length + 1,
 					session.summary,
+					requestSignal,
 				);
 				res.json({
 					sessionId: session.id,
@@ -321,13 +361,10 @@ export function createChatRouter(repo: TodoRepo): Router {
 					// 客户端已断连：静默（finally 里清理）
 				}
 			}, HEARTBEAT_MS);
-			const abort = new AbortController();
-			res.on('close', () => abort.abort());
-
 			try {
 				const result = await runAgent({
 					...runDeps,
-					signal: abort.signal,
+					signal: requestSignal,
 					onEvent: (event) => sseEvent(res, 'tool', event),
 					onDelta: (delta) => sseDelta(res, delta),
 				});
@@ -340,6 +377,7 @@ export function createChatRouter(repo: TodoRepo): Router {
 					prevCount,
 					prevCount + result.toolTrace.length + 1,
 					session.summary,
+					requestSignal,
 				);
 				sseEvent(res, 'done', {
 					sessionId: session.id,
