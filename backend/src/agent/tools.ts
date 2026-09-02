@@ -247,9 +247,10 @@ const writeMemoryTool: AgentTool = {
 			return { ok: false, error: `参数不合法：content 超过 ${MEMORY_CONTENT_MAX} 字上限` };
 		}
 
-		ctx.writeBudget.used += 1;
 		// embed 失败（拒钥/超时）照常抛出，由循环的单工具 try/catch 序列化为 tool 结果喂回
 		const [vec] = await embed(ctx.apiKey, [content]);
+		// C6：写预算计数移到 embed 成功之后——embed 抛错（拒钥/超时）不再白白吃掉一次写预算
+		ctx.writeBudget.used += 1;
 		const outcome = await ctx.memoryRepo.create(ctx.userId, {
 			kind: kind as MemoryKind,
 			content,

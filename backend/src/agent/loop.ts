@@ -12,6 +12,7 @@ import {
 	chatPlain,
 	chatStream,
 	chatTools,
+	getDefaultTextModel,
 	type AgentChatMessage,
 	type ChatToolsOutcome,
 	type UsageInfo,
@@ -25,6 +26,7 @@ import {
 	buildToolDefs,
 	type ToolRunResult,
 } from './tools.js';
+import { DATA_FENCE } from './persona.js';
 
 /** 循环轮数上限（前 3 轮可带工具，第 4 轮强制直答收尾） */
 export const MAX_AGENT_ROUNDS = 4;
@@ -75,6 +77,8 @@ export interface AgentResult {
 	reply: string;
 	toolTrace: ToolTraceEntry[];
 	usageSum: UsageSum;
+	/** C6：末轮直答/降级真实使用的模型（用户选模优先，否则 getDefaultTextModel），供 SSE done 帧 usage.model 透出 */
+	finalModel: string;
 }
 
 function emptyUsage(): UsageSum {
@@ -99,28 +103,34 @@ function argsBrief(args: Record<string, unknown>): string {
 export async function runAgent(deps: AgentRunDeps): Promise<AgentResult> {
 	const toolTrace: ToolTraceEntry[] = [];
 	const usageSum = emptyUsage();
-	const callOptsBase = { ...(deps.model ? { model: deps.model } : {}) };
+	// C6：末轮真实模型（用户选模优先，否则文本默认模型）——透出到 done 帧 usage.model
+	const finalModel = deps.model ?? getDefaultTextModel();
+	// 用户选模选项（仅末轮直答/降级用；中间工具轮不带，走 chatTools 内部默认 getAgentLoopModel 省成本）
+	const modelOpts = { ...(deps.model ? { model: deps.model } : {}) };
 
 	// AI_AGENT=off 逃生门：单轮无工具陪聊
 	if (flagOff('AI_AGENT')) {
 		let reply: string;
 		if (deps.onDelta) {
-			const outcome = await chatStream(deps.apiKey, deps.messages, callOptsBase, deps.onDelta);
+			const outcome = await chatStream(deps.apiKey, deps.messages, modelOpts, deps.onDelta);
 			addUsage(usageSum, outcome.usage);
 			reply = outcome.content;
 		} else {
-			const outcome = await chatPlain(deps.apiKey, deps.messages, callOptsBase);
+			const outcome = await chatPlain(deps.apiKey, deps.messages, modelOpts);
 			addUsage(usageSum, outcome.usage);
 			reply = outcome.content;
 		}
 		if (reply === '') reply = EMPTY_REPLY_FALLBACK;
-		return { reply, toolTrace, usageSum };
+		return { reply, toolTrace, usageSum, finalModel };
 	}
 
-	// 整轮截止：内部 240s 与外接信号合并（任一触发即中止）
+	// 整轮截止：内部 200s 与外接信号（含路由层 265s 请求预算）合并（任一触发即中止）
 	const deadline = AbortSignal.timeout(AGENT_DEADLINE_MS);
 	const signal = deps.signal ? AbortSignal.any([deps.signal, deadline]) : deadline;
-	const callOpts = { ...callOptsBase, signal };
+	// C6：模型分档——中间工具轮用 toolCallOpts（不带 deps.model，chatTools 内部默认 getAgentLoopModel，省成本）；
+	// 仅末轮直答 / 降级收尾用 finalCallOpts（用户选模或 getDefaultTextModel 兜底）。
+	const toolCallOpts = { signal };
+	const finalCallOpts = { ...modelOpts, signal };
 
 	const memoryRepo = new MemoryRepo();
 	const ctx = {
@@ -144,12 +154,12 @@ export async function runAgent(deps: AgentRunDeps): Promise<AgentResult> {
 	 */
 	const degrade = async (original: unknown): Promise<AgentResult> => {
 		try {
-			const outcome = await chatPlain(deps.apiKey, messages, { ...callOptsBase, signal });
+			const outcome = await chatPlain(deps.apiKey, messages, finalCallOpts);
 			addUsage(usageSum, outcome.usage);
 			const body = outcome.content !== '' ? outcome.content : EMPTY_REPLY_FALLBACK;
 			reply = `${DEGRADE_NOTE}\n${body}`;
 			if (deps.onDelta) deps.onDelta(reply);
-			return { reply, toolTrace, usageSum };
+			return { reply, toolTrace, usageSum, finalModel };
 		} catch {
 			throw original;
 		}
@@ -160,12 +170,12 @@ export async function runAgent(deps: AgentRunDeps): Promise<AgentResult> {
 		if (round === MAX_AGENT_ROUNDS) {
 			try {
 				if (deps.onDelta) {
-					const outcome = await chatStream(deps.apiKey, messages, callOpts, deps.onDelta);
+					const outcome = await chatStream(deps.apiKey, messages, finalCallOpts, deps.onDelta);
 					addUsage(usageSum, outcome.usage);
 					reply = outcome.content;
 					finalStreamed = true;
 				} else {
-					const outcome = await chatPlain(deps.apiKey, messages, callOpts);
+					const outcome = await chatPlain(deps.apiKey, messages, finalCallOpts);
 					addUsage(usageSum, outcome.usage);
 					reply = outcome.content;
 				}
@@ -177,7 +187,7 @@ export async function runAgent(deps: AgentRunDeps): Promise<AgentResult> {
 
 		let outcome: ChatToolsOutcome;
 		try {
-			outcome = await chatTools(deps.apiKey, messages, toolDefs, callOpts);
+			outcome = await chatTools(deps.apiKey, messages, toolDefs, toolCallOpts);
 		} catch (err) {
 			return degrade(err);
 		}
@@ -230,7 +240,7 @@ export async function runAgent(deps: AgentRunDeps): Promise<AgentResult> {
 				role: 'tool',
 				tool_call_id: toolCall.id,
 				name: toolCall.name,
-				content: JSON.stringify(output),
+				content: `${DATA_FENCE}${JSON.stringify(output)}`,
 			});
 		}
 	}
@@ -238,5 +248,5 @@ export async function runAgent(deps: AgentRunDeps): Promise<AgentResult> {
 	if (reply === '') reply = EMPTY_REPLY_FALLBACK;
 	// 收敛轮/降级外的非流式整段答复：以单帧补发，保证 SSE 侧总能收到 data 帧
 	if (deps.onDelta && !finalStreamed) deps.onDelta(reply);
-	return { reply, toolTrace, usageSum };
+	return { reply, toolTrace, usageSum, finalModel };
 }

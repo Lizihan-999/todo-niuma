@@ -26,6 +26,7 @@ import {
 } from '../agent/persona.js';
 import { runAgent, type AgentResult } from '../agent/loop.js';
 import { ChatRepo, type ChatSession, type MessageInput } from '../chat-repo.js';
+import { MemoryRepo } from '../memory-repo.js';
 import { getDatabaseUrl, withRetry } from '../db.js';
 import { readBody } from '../http.js';
 import { KbRepo } from '../kb-repo.js';
@@ -217,6 +218,7 @@ export function createChatRouter(repo: TodoRepo): Router {
 	// 构造零副作用（与 routes/ai.ts 的 KbRepo 同款）；DB 缺失在 refuseWithoutCloud 前置拦截
 	const chatRepo = new ChatRepo();
 	const kb = new KbRepo();
+	const memoryRepo = new MemoryRepo();
 
 	// POST /api/chat/send —— 发消息：SSE 流式（默认）或整段 JSON（AGENT_STREAM=off）
 	router.post('/send', async (req: Request, res: Response, next) => {
@@ -339,7 +341,8 @@ export function createChatRouter(repo: TodoRepo): Router {
 					sessionId: session.id,
 					reply: result.reply,
 					toolTrace: result.toolTrace,
-					usage: result.usageSum,
+					// C6 契约：off 逃生门整段 JSON 的 usage 也内置 model（与 SSE done 帧同形）
+					usage: { ...result.usageSum, model: result.finalModel },
 				});
 				return;
 			}
@@ -381,7 +384,8 @@ export function createChatRouter(repo: TodoRepo): Router {
 				);
 				sseEvent(res, 'done', {
 					sessionId: session.id,
-					usage: result.usageSum,
+					// C6 契约：done 帧 usage 内置 model = 末轮真实模型（deps.model ?? getDefaultTextModel）
+					usage: { ...result.usageSum, model: result.finalModel },
 					toolTrace: result.toolTrace,
 				});
 			} finally {
@@ -442,6 +446,38 @@ export function createChatRouter(repo: TodoRepo): Router {
 			const deleted = await chatRepo.deleteSession(userId, id);
 			if (!deleted) {
 				res.status(404).json({ error: `session not found: ${id}` });
+				return;
+			}
+			res.status(204).end();
+		} catch (err) {
+			next(err);
+		}
+	});
+
+	// GET /api/chat/memories —— C6：当前用户画像记忆列表（memoryRepo.list，limit 50）；无云库 503
+	router.get('/memories', async (req: Request, res: Response, next) => {
+		if (refuseWithoutCloud(res)) return;
+		try {
+			res.json(await memoryRepo.list(requestUserId(req), { limit: 50 }));
+		} catch (err) {
+			next(err);
+		}
+	});
+
+	// DELETE /api/chat/memories/:id —— C6：删一条记忆；成功 204，非本人/不存在 404（语义同 routes/kb.ts DELETE /items/:id）
+	router.delete('/memories/:id', async (req: Request, res: Response, next) => {
+		if (refuseWithoutCloud(res)) return;
+		const userId = requestUserId(req);
+		const id = routeId(req);
+		// 记忆 id 必须是 UUID：非 UUID 直进 SQL 会报 22P02 变成 500，前置拦截为 404 语义（复用会话 id 的 UUID 校验）
+		if (!isSessionId(id)) {
+			res.status(404).json({ error: `memory not found: ${id}` });
+			return;
+		}
+		try {
+			const deleted = await memoryRepo.delete(userId, id);
+			if (!deleted) {
+				res.status(404).json({ error: '这条记忆不存在，或者不是你的' });
 				return;
 			}
 			res.status(204).end();
