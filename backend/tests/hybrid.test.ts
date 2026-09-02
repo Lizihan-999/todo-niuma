@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rrfMerge, orderCandidates } from '../src/ai/hybrid.js';
+import { rrfMerge, orderCandidates, HYBRID_DIST_MAX } from '../src/ai/hybrid.js';
 
 test('rrfMerge: 双腿融合，同 id 跨腿分数相加，按分数降序', () => {
 	const vecLeg = [
@@ -50,4 +50,8 @@ test('orderCandidates: 越界/重复/非整数下标被防御性跳过', () => {
 		ordered.map((c) => c.id),
 		['b', 'a'],
 	);
+});
+
+test('HYBRID_DIST_MAX: C7 单一真相源导出且为 0.6', () => {
+	assert.equal(HYBRID_DIST_MAX, 0.6);
 });

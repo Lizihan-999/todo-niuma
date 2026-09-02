@@ -25,7 +25,7 @@ function isUniqueViolation(err: unknown): boolean {
  * - 无关查询（如"明天去火星种土豆"搜周报条目）距离普遍 > 0.6，被挡在门外；
  * - 语义相关但措辞松散的查询通常 < 0.6，不误杀。
  * 调参方向：误杀明显 → 放宽至 0.7~0.8；无关召回仍多 → 收紧至 0.4~0.5。
- * 该阈值同时服务 /api/kb/items?q= 语义搜索与 RAG 注入（ai/knowledge.ts），一处生效。
+ * C7 起该阈值只服务 /api/kb/items?q= UI 语义搜索（searchTopK）；RAG 注入改走 ai/hybrid.ts 的 HYBRID_DIST_MAX 单一真相源。
  */
 const KB_DIST_MAX = 0.6;
 
@@ -67,6 +67,11 @@ export interface KbCreateOutcome {
 	item?: KbItem;
 	/** true 表示 (user, content_hash) 唯一约束冲突（内容重复） */
 	duplicate: boolean;
+}
+
+/** C7：searchCandidates 返回的候选（附带余弦距离，阈值交上层 hybrid 管线，与 memory-repo 对称） */
+export interface KbCandidate extends KbItem {
+	distance: number;
 }
 
 export class KbRepo {
@@ -169,7 +174,7 @@ export class KbRepo {
 		return rows.length > 0;
 	}
 
-	/** 语义检索 top-k：余弦距离 <=> 并按 KB_DIST_MAX 截断，用户隔离在 SQL 层；跳过无向量条目 */
+	/** UI 语义搜索 top-k（routes/kb.ts ?q= 用）：余弦距离 <=> 并按 KB_DIST_MAX 截断，用户隔离在 SQL 层；跳过无向量条目。RAG 注入不走此方法（C7 改用 searchCandidates + HYBRID_DIST_MAX）。 */
 	async searchTopK(userId: string, queryVec: number[], k: number): Promise<KbItem[]> {
 		const literal = vectorLiteral(queryVec);
 		const rows = (await withRetry(
@@ -182,6 +187,29 @@ export class KbRepo {
 			LIMIT ${k}`,
 		)) as Row[];
 		return rows.map(toItem);
+	}
+
+	/**
+	 * C7：语义候选 top-n（RAG 注入专用，与 memory-repo.searchCandidates 对称）：
+	 * 余弦距离 <=> 升序，用户隔离在 SQL 层；跳过无向量条目。
+	 * 不带距离阈值——阈值交给上层 hybrid 管线（HYBRID_DIST_MAX 单一真相源）。
+	 */
+	async searchCandidates(
+		userId: string,
+		queryVec: number[],
+		n: number,
+	): Promise<KbCandidate[]> {
+		const literal = vectorLiteral(queryVec);
+		const rows = (await withRetry(
+			(sql) => sql`
+			SELECT id, title, content, source, source_ref, created_at,
+				(embedding <=> ${literal}::vector)::float8 AS distance
+			FROM kb_items
+			WHERE user_id = ${userId} AND embedding IS NOT NULL
+			ORDER BY embedding <=> ${literal}::vector
+			LIMIT ${n}`,
+		)) as Row[];
+		return rows.map((row) => ({ ...toItem(row), distance: row.distance as number }));
 	}
 
 	/** 当前条目数（配额用） */

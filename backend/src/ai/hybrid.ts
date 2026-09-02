@@ -1,6 +1,6 @@
 /**
  * 四期阶段 2：混合检索管线（向量 + 关键词 → RRF 融合 → 重排）。
- * - AI_HYBRID=off → 纯向量旧路径（kb 用 searchTopK 带 0.6 阈值；memory 用 searchCandidates + 自裁 0.6）
+ * - AI_HYBRID=off → 纯向量降级路径（kb/memory 均用 searchCandidates + HYBRID_DIST_MAX 统一自裁 0.6）
  * - 混合路径：单条 SQL 双 CTE 一次 Neon 往返取两路候选（向量腿 + ILIKE 多词关键词腿各 LIMIT 12），
  *   向量化失败退化为纯关键词腿；内存 rrfMerge(k=60) 融合；候选 >2 且 AI_RERANK≠off 时调 rerank，null 回退 RRF 序。
  * - 失败逐级降级：混合 → 纯向量 → 纯 ILIKE → []，全程不抛（延续静默降级文化）。
@@ -25,14 +25,15 @@ const RRF_K = 60;
 /** 候选数达到该值才调重排（≤2 条时重排无增益，省一次上游调用） */
 const RERANK_MIN_CANDIDATES = 3;
 
-/** 每条 content 截断长度（字符，与三期 RAG_ITEM_MAX_CHARS 同款约定） */
-const ITEM_MAX_CHARS = 300;
-
 /** 关键词腿多词拆分上限（防长查询把 ILIKE 参数撑爆） */
 const MAX_KEYWORDS = 6;
 
-/** memory 纯向量路径自裁余弦距离上限（与 kb-repo KB_DIST_MAX=0.6 同源语义） */
-const MEMORY_DIST_MAX = 0.6;
+/**
+ * C7：混合检索余弦距离上限——单一真相源（0=相同、2=相反，0.6 保守截断）。
+ * 应用于两混合向量腿（SQL 层）+ 两降级腿（kb/memory 纯向量 searchCandidates 之后自裁），
+ * 取代此前分散的 kb-repo KB_DIST_MAX（现仅服务 UI 搜索）与 memory MEMORY_DIST_MAX。
+ */
+export const HYBRID_DIST_MAX = 0.6;
 
 /** 检索候选（memory 表无 title 字段） */
 export interface HybridCandidate {
@@ -41,7 +42,7 @@ export interface HybridCandidate {
 	title?: string;
 }
 
-/** 对外返回的命中：content 已截 300 字，标题原样透传（渲染格式由调用方决定） */
+/** 对外返回的命中：content 原样透传（截断收口在唯一注入点 ai/knowledge.ts），标题原样透传 */
 export interface HybridHit {
 	content: string;
 	title?: string;
@@ -150,6 +151,7 @@ async function queryKbLegs(
 					ROW_NUMBER() OVER (ORDER BY embedding <=> ${vecLiteral}::vector) AS rnk
 				FROM kb_items
 				WHERE user_id = ${userId} AND embedding IS NOT NULL
+					AND (embedding <=> ${vecLiteral}::vector) < ${HYBRID_DIST_MAX}
 				ORDER BY embedding <=> ${vecLiteral}::vector
 				LIMIT ${LEG_LIMIT}
 			), kw_leg AS (
@@ -196,6 +198,7 @@ async function queryMemoryLegs(
 					ROW_NUMBER() OVER (ORDER BY embedding <=> ${vecLiteral}::vector) AS rnk
 				FROM user_memories
 				WHERE user_id = ${userId} AND embedding IS NOT NULL
+					AND (embedding <=> ${vecLiteral}::vector) < ${HYBRID_DIST_MAX}
 				ORDER BY embedding <=> ${vecLiteral}::vector
 				LIMIT ${LEG_LIMIT}
 			), kw_leg AS (
@@ -238,7 +241,7 @@ async function mixedCandidates(
 	return rrfMerge(legs.filter((leg) => leg.length > 0));
 }
 
-/** 纯向量旧路径（AI_HYBRID=off 用）：kb 走 searchTopK（SQL 层 0.6 阈值）；memory 走 searchCandidates + 自裁 0.6 */
+/** 纯向量降级路径（AI_HYBRID=off 或混合失败时用）：kb/memory 均走 searchCandidates，再按 HYBRID_DIST_MAX 统一自裁（C7） */
 async function pureVectorCandidates(
 	kind: 'kb' | 'memory',
 	apiKey: string,
@@ -249,16 +252,18 @@ async function pureVectorCandidates(
 	const [vec] = await embed(apiKey, [query]);
 	if (!Array.isArray(vec) || vec.length === 0) return [];
 	if (kind === 'kb') {
-		const items = await new KbRepo().searchTopK(userId, vec, topK);
-		return items.map((it) => {
-			const cand: HybridCandidate = { id: it.id, content: it.content };
-			if (it.title !== undefined) cand.title = it.title;
-			return cand;
-		});
+		const items = await new KbRepo().searchCandidates(userId, vec, topK);
+		return items
+			.filter((it) => it.distance < HYBRID_DIST_MAX)
+			.map((it) => {
+				const cand: HybridCandidate = { id: it.id, content: it.content };
+				if (it.title !== undefined) cand.title = it.title;
+				return cand;
+			});
 	}
 	const cands = await new MemoryRepo().searchCandidates(userId, vec, topK);
 	return cands
-		.filter((c) => c.distance < MEMORY_DIST_MAX)
+		.filter((c) => c.distance < HYBRID_DIST_MAX)
 		.map((c) => ({ id: c.id, content: c.content }));
 }
 
@@ -302,7 +307,7 @@ function docText(c: HybridCandidate): string {
 
 /**
  * 混合检索入口：kind 选表（kb_items / user_memories），deps 携带用户钥匙、用户 id 与查询文本。
- * 返回按相关性排序的命中（content 已截 300 字）；任何失败静默返回 []，绝不抛。
+ * 返回按相关性排序的命中（content 不在此截断，由唯一注入点 ai/knowledge.ts 截 300 字）；任何失败静默返回 []，绝不抛。
  */
 export async function hybridSearch(
 	kind: 'kb' | 'memory',
@@ -335,11 +340,9 @@ export async function hybridSearch(
 		ordered = orderCandidates(candidates, perm);
 	}
 
+	// C7：不在此截断 content——唯一截断点收口到注入处 ai/knowledge.ts（RAG_ITEM_MAX_CHARS）
 	return ordered.slice(0, topK).map((c) => {
-		const hit: HybridHit = {
-			content:
-				c.content.length > ITEM_MAX_CHARS ? c.content.slice(0, ITEM_MAX_CHARS) : c.content,
-		};
+		const hit: HybridHit = { content: c.content };
 		if (c.title !== undefined) hit.title = c.title;
 		return hit;
 	});
