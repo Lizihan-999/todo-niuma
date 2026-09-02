@@ -9,6 +9,7 @@ import {
 	type ChatUsage,
 	type ChatJsonReply,
 	type SessionUsage,
+	type UserMemory,
 } from '@/api/client';
 import { createGeneration } from '@/composables/generation';
 
@@ -71,6 +72,8 @@ function clear(): void {
 	error.value = '';
 	// 四期阶段6：登出/切换账号清零主动关怀，杜绝跨账号残留（与上方状态同款代际守卫）
 	care.value = null;
+	// C10-2：登出/切号清零记忆，杜绝跨账号残留
+	memories.value = [];
 }
 
 /* ---------------- 会话管理 ---------------- */
@@ -244,9 +247,11 @@ function handleFrame(frame: SSEFrame, gen: number): 'continue' | 'done' | 'error
 			if (u) {
 				usage.value = u;
 				// 四期阶段7：本轮 usage 增量累加到会话累计（与后端 SUM 同口径：只算 assistant 轮）
+				// C10-1：model 从 done 帧带回，本轮无 model 则沿用上一次（避免闪烁）
 				sessionUsage.value = {
 					tokensIn: (sessionUsage.value?.tokensIn ?? 0) + (u.prompt_tokens ?? 0),
 					tokensOut: (sessionUsage.value?.tokensOut ?? 0) + (u.completion_tokens ?? 0),
+					model: u.model ?? sessionUsage.value?.model,
 				};
 			}
 			streaming.value = false;
@@ -357,9 +362,11 @@ async function send(message: string, model?: string): Promise<void> {
 			if (json.usage) {
 				usage.value = json.usage;
 				// 四期阶段7：JSON 模式（AGENT_STREAM=off）同样累加会话累计
+				// C10-1：同样带上 model，本轮无则沿用上一次
 				sessionUsage.value = {
 					tokensIn: (sessionUsage.value?.tokensIn ?? 0) + (json.usage.prompt_tokens ?? 0),
 					tokensOut: (sessionUsage.value?.tokensOut ?? 0) + (json.usage.completion_tokens ?? 0),
+					model: json.usage.model ?? sessionUsage.value?.model,
 				};
 			}
 			streaming.value = false;
@@ -478,6 +485,41 @@ function dismissCare(): void {
 	care.value = null;
 }
 
+
+/* ---------------- C10-2：记忆管理（纳入代际守卫） ---------------- */
+
+const memories = ref<UserMemory[]>([]);
+const loadingMemories = ref(false);
+
+/**
+ * 拉取记忆列表：接入代际守卫，await 前 stamp、写回前 isCurrent。
+ * 失败静默（记忆是被动增益，绝不弹错打扰用户）。
+ */
+async function fetchMemories(): Promise<void> {
+	const gen = stamp();
+	loadingMemories.value = true;
+	try {
+		const list = await chatApi.listMemories();
+		if (!isCurrent(gen)) return;
+		memories.value = list;
+	} catch {
+		// 静默降级：记忆拉取失败不影响主流程
+	} finally {
+		if (isCurrent(gen)) loadingMemories.value = false;
+	}
+}
+
+/**
+ * 删除一条记忆：成功后从本地列表移除，失败上抛由面板 fail() 分流。
+ * 纳入代际守卫。
+ */
+async function removeMemory(id: string): Promise<void> {
+	const gen = stamp();
+	await chatApi.deleteMemory(id);
+	if (!isCurrent(gen)) return;
+	memories.value = memories.value.filter((m) => m.id !== id);
+}
+
 /* ---------------- 导出 ---------------- */
 
 export function useChat() {
@@ -502,6 +544,10 @@ export function useChat() {
 		care,
 		loadCare,
 		dismissCare,
+		memories,
+		loadingMemories,
+		fetchMemories,
+		removeMemory,
 		stamp,
 		isCurrent,
 	};

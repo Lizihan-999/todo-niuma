@@ -372,6 +372,8 @@ export interface ChatToolTrace {
 export interface ChatUsage {
 	prompt_tokens: number;
 	completion_tokens: number;
+	/** C10-1 加性：末轮实际使用的模型 id（后端 done 帧 / JSON 模式均携带） */
+	model?: string;
 }
 
 export interface ChatSendInput {
@@ -413,6 +415,8 @@ export interface CareResponse {
 export interface SessionUsage {
 	tokensIn: number;
 	tokensOut: number;
+	/** C10-1 加性：本轮实际模型 id（来自 SSE done / JSON 路径；getSession SQL SUM 天然不含，留 undefined） */
+	model?: string;
 }
 
 /**
@@ -425,6 +429,17 @@ export interface ChatSessionDetail {
 	messages: ChatMessage[];
 	usage?: SessionUsage;
 	[key: string]: unknown;
+}
+
+/* ---------------- C10-2：用户画像记忆 ---------------- */
+
+/** 记忆类型（逐字照抄 backend/src/memory-repo.ts L33-38） */
+export interface UserMemory {
+	id: string;
+	kind: 'fact' | 'preference' | 'observation' | 'recap';
+	content: string;
+	confidence: number | null;
+	createdAt: string;
 }
 
 export const chatApi = {
@@ -493,5 +508,15 @@ export const chatApi = {
 		} catch {
 			return null;
 		}
+	},
+
+	/** C10-2：记忆列表（GET /api/chat/memories，limit 50） */
+	listMemories(): Promise<UserMemory[]> {
+		return request<UserMemory[]>('/api/chat/memories');
+	},
+
+	/** C10-2：删一条记忆（DELETE /api/chat/memories/:id，204 无 body，仿 deleteSession） */
+	deleteMemory(id: string): Promise<void> {
+		return request<void>(`/api/chat/memories/${id}`, { method: 'DELETE' });
 	},
 };

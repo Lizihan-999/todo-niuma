@@ -5,7 +5,9 @@ import { ApiError, isUnauthorizedError, type ChatMessage, type ChatToolTrace } f
 import { useChat, ChatStreamError } from '@/composables/useChat';
 import { useProfile } from '@/composables/useProfile';
 import { useVoiceInput } from '@/composables/useVoiceInput';
-import { estimateCost, formatCny, formatTokens } from '@/utils/tokenBudget';
+import { estimateCost, estimateAudioCost, formatCny, formatTokens } from '@/utils/tokenBudget';
+import { safeSlice } from '@/utils/safeSlice';
+import type { UserMemory } from '@/api/client';
 
 const emit = defineEmits<{
 	close: [];
@@ -87,6 +89,10 @@ const {
 	send,
 	care,
 	dismissCare,
+	memories,
+	loadingMemories,
+	fetchMemories,
+	removeMemory,
 } = useChat();
 
 /* ---------------- 输入 ---------------- */
@@ -146,6 +152,14 @@ const micLabel = computed(() => {
 	return '语音输入（最长 60 秒，识别后可编辑再发送）';
 });
 
+/** C10-5：语音识别费用（录音状态旁提示）：后端实际模型 = qwen3-asr-flash，与前端默认值一致 */
+const voiceCostText = computed(() => {
+	if (voiceSeconds.value <= 0) return '';
+	const { cny, estimated } = estimateAudioCost(voiceSeconds.value);
+	if (cny <= 0) return '';
+	return `识别约 ${formatCny(cny)}${estimated ? '（估）' : ''}`;
+});
+
 /** 麦克风主按钮：空闲 → 开始录音；录音中 → 收针送识别 */
 function handleMic(): void {
 	if (micDisabled.value) return;
@@ -159,7 +173,7 @@ function handleMic(): void {
 /** 识别结果只填进输入框（绝不自动发送）：让用户改完再发，超长按 MSG_MAX 截断 */
 watch(voiceTranscript, (text) => {
 	if (text === null) return;
-	inputText.value = (inputText.value + text).slice(0, MSG_MAX);
+	inputText.value = safeSlice(inputText.value + text, MSG_MAX);
 	consumeTranscript();
 	void nextTick(() => inputRef.value?.focus());
 });
@@ -214,10 +228,14 @@ const usageText = computed(() => {
 const costInfo = computed(() => {
 	const s = sessionUsage.value;
 	if (!s || (s.tokensIn <= 0 && s.tokensOut <= 0)) return null;
-	return estimateCost(s.tokensIn, s.tokensOut);
+	return estimateCost(s.tokensIn, s.tokensOut, s.model);
 });
 
-const costText = computed(() => (costInfo.value ? `本次对话约 ${formatCny(costInfo.value.cny)}` : ''));
+const costText = computed(() =>
+	costInfo.value
+		? `本次对话约 ${formatCny(costInfo.value.cny)}${costInfo.value.estimated ? '（估）' : ''}`
+		: '',
+);
 
 /** 累计 token：↑输入 ↓输出（k/M 缩写，如 ↑1.2k ↓0.3k） */
 const costTokensText = computed(() =>
@@ -342,6 +360,8 @@ onMounted(async () => {
 	} catch (err) {
 		if (isUnauthorizedError(err)) emit('unauthorized');
 	}
+	// C10-2：面板打开时异步拉取记忆（不阻塞会话列表渲染）
+	void fetchMemories();
 });
 
 /* ---------------- 卸载清理（四期阶段7） ---------------- */
@@ -350,6 +370,28 @@ onBeforeUnmount(() => {
 	// 面板关闭时若还在录音：立刻释放麦克风（指示灯熄灭），不产生任何请求
 	resetVoice();
 });
+
+/* ---------------- C10-2：记忆展示辅助 ---------------- */
+
+const KIND_LABELS: Record<UserMemory['kind'], string> = {
+	fact: '事实',
+	preference: '偏好',
+	observation: '观察',
+	recap: '回顾',
+};
+
+function kindLabel(kind: UserMemory['kind']): string {
+	return KIND_LABELS[kind] ?? kind;
+}
+
+async function handleDeleteMemory(id: string): Promise<void> {
+	try {
+		await removeMemory(id);
+		emit('error', '这条记忆已清除 🧹');
+	} catch (err) {
+		fail(err);
+	}
+}
 
 /* ---------------- 时间格式化 ---------------- */
 
@@ -538,6 +580,7 @@ function formatTime(iso: string): string {
 							<span class="chat-voice-dot" aria-hidden="true"></span>
 							<span class="chat-voice-text">
 								正在录音 {{ voiceSeconds }}/60 秒，说完点麦克风收针
+								<span v-if="voiceCostText" class="chat-voice-cost">{{ voiceCostText }}</span>
 							</span>
 							<button class="btn btn--mini btn--danger" type="button" @click="cancelVoice()">
 								取消 ✕
@@ -599,5 +642,34 @@ function formatTime(iso: string): string {
 				</footer>
 			</div>
 		</div>
+
+		<!-- C10-2：军师记住了啥（用户画像记忆管理） -->
+		<section class="chat-memories" aria-label="军师记住了啥">
+			<h3 class="chat-memories-title">🧠 军师记住了啥</h3>
+			<p v-if="loadingMemories" class="chat-memories-empty">翻记忆中… 🏃</p>
+			<p v-else-if="memories.length === 0" class="chat-memories-empty">
+				还没记住什么，多聊聊就有了 💬
+			</p>
+			<ul v-else class="chat-memories-list">
+				<li v-for="m in memories" :key="m.id" class="chat-memory-item">
+					<span class="chat-memory-kind" :class="'chat-memory-kind--' + m.kind">
+						{{ kindLabel(m.kind) }}
+					</span>
+					<span class="chat-memory-content">{{ m.content }}</span>
+					<span v-if="m.confidence !== null" class="chat-memory-conf">
+						{{ Math.round(m.confidence * 100) }}%
+					</span>
+					<span class="chat-memory-time">{{ formatTime(m.createdAt) }}</span>
+					<button
+						class="icon-btn chat-memory-del"
+						type="button"
+						aria-label="删除这条记忆"
+						@click="handleDeleteMemory(m.id)"
+					>
+						🗑
+					</button>
+				</li>
+			</ul>
+		</section>
 	</aside>
 </template>

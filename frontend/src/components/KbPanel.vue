@@ -11,7 +11,8 @@ import { extractDocxChunks } from '@/utils/docExtract';
 
 import type { DocExtractResult } from '@/utils/textExtract';
 
-import type { KbSource } from '@todo/shared';
+import { badgeOf } from '@/utils/kbBadge';
+
 
 
 const emit = defineEmits<{
@@ -230,12 +231,6 @@ async function handlePickDoc(event: Event): Promise<void> {
 
 /* ---------------- 条目列表 ---------------- */
 
-const sourceMeta: Record<KbSource, { label: string; cls: string }> = {
-	note: { label: '手写笔记 📝', cls: 'kb-src--note' },
-	pdf: { label: 'PDF 导入 📄', cls: 'kb-src--pdf' },
-	task: { label: '任务沉淀 ✅', cls: 'kb-src--task' },
-	image: { label: '识图入库 🖼️', cls: 'kb-src--image' },
-};
 
 /** 北京时间展示：后端存 ISO，本地格式化成 MM-DD HH:mm */
 function formatTime(iso: string): string {
@@ -386,8 +381,8 @@ onMounted(() => {
 				<ul v-else class="kb-list">
 					<li v-for="item in items" :key="item.id" class="kb-card">
 						<div class="kb-card-head">
-							<span class="badge kb-src" :class="sourceMeta[item.source].cls">
-								{{ sourceMeta[item.source].label }}
+							<span class="badge kb-src" :class="badgeOf(item).cls">
+								{{ badgeOf(item).label }}
 							</span>
 							<span class="kb-time">{{ formatTime(item.createdAt) }}</span>
 							<button
