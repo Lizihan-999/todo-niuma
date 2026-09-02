@@ -31,12 +31,21 @@ if (fs.existsSync(envPath)) {
 	}
 }
 
+// 解析百炼钥匙（冒烟脚本用环境变量里的共享钥匙即可）
+const apiKey = process.env.DASHSCOPE_API_KEY;
+if (!apiKey) {
+	console.error(
+		'[smoke-llm] 缺少 DASHSCOPE_API_KEY 环境变量，无法调用模型。请在 backend/.env 中配置。',
+	);
+	process.exit(1);
+}
+
 console.log('[smoke-llm] models:', JSON.stringify(listModels()));
 
 // ---- 1) 文本拆解 ----
 const textInput = '明天要交周报，下午3点开会';
 console.log(`[smoke-llm] 文本输入: ${textInput}`);
-const textRaw = await chatJSON([
+const textRaw = await chatJSON(apiKey, [
 	{ role: 'user', content: buildParseTextPrompt(textInput) },
 ]);
 console.log('[smoke-llm] 文本原始回复:', textRaw);
@@ -94,7 +103,7 @@ function testPngDataUrl(): string {
 
 try {
 	console.log('[smoke-llm] 视觉输入: 16x16 PNG dataUrl');
-	const visionRaw = await chatVision(testPngDataUrl(), buildParseImagePrompt());
+	const visionRaw = await chatVision(apiKey, testPngDataUrl(), buildParseImagePrompt());
 	console.log('[smoke-llm] 视觉原始回复:', visionRaw);
 	console.log('[smoke-llm] 视觉解析结果:', JSON.stringify(parseDrafts(visionRaw), null, 2));
 } catch (err) {

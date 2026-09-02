@@ -70,7 +70,105 @@ corepack pnpm format
 
 任务列表支持查询参数：`tagId`、`completed`（`true`/`false`）、`sortBy`（`dueDate`|`priority`|`createdAt`，默认 `createdAt`）、`order`（`asc`|`desc`，默认 `asc`）。
 
-## 部署说明
+## 部署说明（Vercel）
 
-- 前端构建产物在 `frontend/dist/`，属于纯静态托管：生产环境需用反向代理（如 Nginx / Caddy）把 `/api` 前缀的请求转发到后端服务，否则接口请求会 404。
-- 后端以 Node 运行 `tsx` 入口（本地开发模式 `corepack pnpm dev:backend`，带热重载）；生产环境建议用 pm2 / systemd 等进程管理器常驻，并在反向代理中把 `/api` 指到后端监听端口。
+本项目采用 **Vercel** 多服务部署，配置见根目录 `vercel.json`。
+
+### 架构
+
+| 服务 | 框架 | 入口 | 说明 |
+| --- | --- | --- | --- |
+| frontend | Vite | — | SPA 静态资源，托管 `frontend/dist/` |
+| backend | Node.js | `src/app.ts` | Serverless Function，`maxDuration: 300`（5 分钟） |
+
+路由规则（`rewrites`）：
+- `/api(/.*)?` → backend 服务
+- `/(.*)` → frontend 服务（SPA fallback）
+
+### 本地开发
+
+```powershell
+# 安装依赖
+corepack pnpm install
+
+# 同时启动前后端（并行）
+corepack pnpm dev
+
+# 仅后端（http://localhost:3301）
+corepack pnpm dev:backend
+
+# 仅前端（Vite dev server，默认 http://localhost:5173）
+corepack pnpm dev:frontend
+```
+
+### 构建与部署
+
+```powershell
+# 前端构建（vue-tsc 类型检查 + Vite 打包）
+corepack pnpm --filter @todo/frontend build
+
+# 部署到生产环境
+vercel --prod
+```
+
+Vercel 会自动识别 `vercel.json` 中的多服务声明，分别构建 frontend（Vite）和 backend（Serverless Function）。
+
+### 环境变量清单
+
+在 Vercel Dashboard 或本地 `backend/.env` 中配置（仅列键名，绝不写值）：
+
+| 变量名 | 用途 |
+| --- | --- |
+| `POSTGRES_URL_NON_POOLING` | 数据库直连串（优先） |
+| `DATABASE_URL` | 数据库连接串（兼容回退） |
+| `JWT_SECRET` | 用户会话 JWT 签名密钥 |
+| `AI_KEY_ENCRYPTION_SECRET` | 用户自带百炼 Key 的加密密钥 |
+| `DASHSCOPE_API_KEY` | 共享百炼 Key（需配合 `AI_SHARED_KEY_FALLBACK=on`） |
+| `AI_SHARED_KEY_FALLBACK` | 设为 `on` 允许回退到共享 Key |
+| `AI_TEXT_MODEL` | 默认文本模型（白名单内） |
+| `AI_TEXT_MODELS` | 文本模型白名单（逗号分隔） |
+| `AI_VISION_MODEL` | 默认视觉模型 |
+| `AI_VISION_MODELS` | 视觉模型白名单 |
+| `AI_EMBED_MODEL` | 向量化模型（默认 `text-embedding-v4`） |
+| `AI_RERANK_MODEL` | 重排模型（默认 `gte-rerank-v2`） |
+| `AGENT_LOOP_MODEL` | Agent 循环中间轮模型（默认取文本白名单最低档） |
+| `DASHSCOPE_BASE_URL` | 自定义 API 端点（默认百炼兼容模式） |
+| `NEON_AUTH_BASE_URL` | Neon Auth 服务地址 |
+| `VITE_NEON_AUTH_URL` | 前端 Neon Auth URL |
+| `PORT` | 后端监听端口（默认 3301） |
+
+### `maxDuration` 说明
+
+Backend Serverless Function 配置为 `maxDuration: 300`（300 秒 = 5 分钟），这是 Vercel Pro 计划的上限。四期 Agent 循环（多轮工具调用 + SSE 流式输出）可能耗时较长，内部请求级预算为 265s（留 35s 余量给平台开销）。
+
+## 四期逃生门开关
+
+统一入口：`backend/src/flags.ts` 的 `flagOff(name)` 函数，读 `process.env[name] === 'off'`。未设置或其它值均视为开启。
+
+| 开关名 | 设为 `off` 的效果 | 位置 |
+| --- | --- | --- |
+| `AI_AGENT` | 跳过工具循环，单轮直答 | `agent/loop.ts` |
+| `AI_HYBRID` | 回退纯向量搜索（跳过 BM25 混合） | `ai/hybrid.ts` |
+| `AI_RERANK` | 跳过重排，保持 RRF 原序 | `ai/rerank.ts` |
+| `AI_RAG` | 跳过知识库注入（上下文不含 KB 段） | `ai/knowledge.ts` |
+| `AGENT_STREAM` | 关闭 SSE 流式，整段 JSON 返回 | `routes/chat.ts` |
+| `AI_CARE` | 跳过主动关怀生成 | `routes/chat.ts` |
+| `AI_ASR` | 跳过语音识别（返回 503） | `ai/asr.ts` + `routes/ai.ts` |
+
+额外环境变量（非 flagOff 开关）：
+
+| 变量名 | 说明 |
+| --- | --- |
+| `AI_RERANK_MODEL` | 切换重排模型，默认 `gte-rerank-v2` |
+| `AGENT_LOOP_MODEL` | Agent 循环中间轮模型（必须在白名单内） |
+
+## 实施记录：阶段 0 结论
+
+四期阶段 0 验证了 Vercel Serverless Function 上 SSE 流式传输的可行性，结论如下：
+
+1. **`maxDuration: 300`**：backend 函数配置为 300 秒上限（Vercel Pro 计划最大值），内部请求级预算 265s，留给平台冷启动与网络开销。
+2. **SSE 透传可用**：通过 `res.flushHeaders()` 立即打通响应头，配合 `X-Accel-Buffering: no` 关闭反向代理缓冲，确保增量帧实时到达客户端。
+3. **15s 心跳保活**：每 15 秒发送 `: ping\n\n` SSE 注释帧，防止 Vercel 网关因长时无数据而断开连接。
+4. **默认启用 SSE 流式**：`AGENT_STREAM=off` 为逃生门，设为 off 后回退整段 JSON 响应（兼容不支持 SSE 的客户端或调试场景）。
+
+以上结论已在 `backend/src/routes/chat.ts` 中落地实现（见 `flushHeaders()` / `HEARTBEAT_MS = 15_000` / `REQUEST_BUDGET_MS = 265_000`）。
