@@ -134,7 +134,8 @@ async function persistOutcome(
 		tokensOut: result.usageSum.completion_tokens,
 	});
 	await chatRepo.addMessages(sessionId, inputs);
-	await chatRepo.touchSession(sessionId);
+	// C3：msg_count 增量 = 本批真实落库行数（N 条 tool 行 + 1 条 assistant = inputs.length），修原恒 +1 漏计 tool 行的 H3
+	await chatRepo.touchSession(sessionId, inputs.length);
 }
 
 /**
@@ -239,6 +240,7 @@ export function createChatRouter(repo: TodoRepo): Router {
 			// 用户消息落库 + 触达（msg_count +1）
 			await chatRepo.addMessage(session.id, { role: 'user', content: body.message });
 			await chatRepo.touchSession(session.id);
+			// prevCount = 落库用户消息并 +1 触达后的会话计数；newCount 在 persistOutcome 后按本批真实行数（含 tool 行）累加，供 SUMMARY_EVERY 节奏判定
 			const prevCount = session.msgCount + 1;
 
 			// 装配上下文：最近 40 条（含本轮用户消息；tool 行仅作展示不进模型上下文）
@@ -288,7 +290,7 @@ export function createChatRouter(repo: TodoRepo): Router {
 					apiKey,
 					session.id,
 					prevCount,
-					prevCount + 1,
+					prevCount + result.toolTrace.length + 1,
 					session.summary,
 				);
 				res.json({
@@ -334,7 +336,7 @@ export function createChatRouter(repo: TodoRepo): Router {
 					apiKey,
 					session.id,
 					prevCount,
-					prevCount + 1,
+					prevCount + result.toolTrace.length + 1,
 					session.summary,
 				);
 				sseEvent(res, 'done', {

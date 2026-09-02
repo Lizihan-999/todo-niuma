@@ -115,12 +115,17 @@ export class ChatRepo {
 		return rows.length > 0;
 	}
 
-	/** 写消息后触达：消息数 +1、刷新最近活跃时间（仅会话内部流程调用，会话归属已由上游校验） */
-	async touchSession(sessionId: string): Promise<boolean> {
+	/**
+	 * 写消息后触达（四期收尾修复轮 C3·增量式）：msg_count += delta、刷新最近活跃时间。
+	 * delta 由调用方按本批真实落库行数传入（persistOutcome 传 inputs.length=N+1，含 tool 行），
+	 * 修原恒 +1 只计 assistant 行、漏计 tool 行的 H3；读侧保持 O(1)，不引入派生 COUNT(*) 子查询（否决：listSessions 热路径 +20 次聚合）。
+	 * 仅会话内部流程调用，会话归属已由上游校验。
+	 */
+	async touchSession(sessionId: string, delta = 1): Promise<boolean> {
 		const rows = (await withRetry(
 			(sql) => sql`
 			UPDATE chat_sessions
-			SET msg_count = msg_count + 1, last_active_at = now()
+			SET msg_count = msg_count + ${delta}, last_active_at = now()
 			WHERE id = ${sessionId}
 			RETURNING id`,
 		)) as Row[];
@@ -183,7 +188,8 @@ export class ChatRepo {
 	}
 
 	/**
-	 * 消息列表（游标分页）：created_at 游标 DESC 取再倒序返回（旧→新）。
+	 * 消息列表（游标分页）：ORDER BY created_at DESC, seq DESC 取再倒序返回（旧→新）。
+ * seq（C2 加的 identity 列）作同批 created_at 相同行的稳定次序键，消除随机序（H2）；复用现有 (session_id, created_at) 索引，不新建索引。
 	 * before 传上一页最旧一条的 createdAt（ISO 串）；首页不传。
 	 */
 	async listMessages(
@@ -198,7 +204,7 @@ export class ChatRepo {
 			FROM chat_messages
 			WHERE session_id = ${sessionId}
 			AND (${before}::timestamptz IS NULL OR created_at < ${before}::timestamptz)
-			ORDER BY created_at DESC, id DESC
+			ORDER BY created_at DESC, seq DESC
 			LIMIT ${limit}`,
 		)) as Row[];
 		rows.reverse();
