@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
-import { ApiError, isUnauthorizedError } from '@/api/client';
-import { useChat } from '@/composables/useChat';
+import { ApiError, isUnauthorizedError, type ChatMessage, type ChatToolTrace } from '@/api/client';
+import { useChat, ChatStreamError } from '@/composables/useChat';
 import { useProfile } from '@/composables/useProfile';
 import { useVoiceInput } from '@/composables/useVoiceInput';
 import { estimateCost, formatCny, formatTokens } from '@/utils/tokenBudget';
@@ -24,20 +24,43 @@ const { profile, fetchProfile, markAiKeyMissing } = useProfile();
 /** 引导卡可见性：档案就绪且未配置钥匙 */
 const keyGuideVisible = computed(() => profile.value !== null && !profile.value.aiKey.configured);
 
+/**
+ * 错误分流判定（修复轮 C9 / M5）：HTTP ApiError（流开启前）与 SSE error 帧的 ChatStreamError
+ * 都携带 { status?, code? }，统一在这里判类——既有 fail() 与流中错误共用同一路由，
+ * 杜绝"SSE 错误只显示文案、不弹钥匙引导"的第二套分流。
+ */
+function classifyAiError(err: { status?: number; code?: string }): 'unauthorized' | 'key-required' | 'key-invalid' | 'generic' {
+	if (err.status === 401) return 'unauthorized';
+	if (err.code === 'AI_KEY_REQUIRED') return 'key-required';
+	if (err.code === 'AI_KEY_INVALID') return 'key-invalid';
+	return 'generic';
+}
+
 function fail(err: unknown): void {
-	if (isUnauthorizedError(err)) {
+	// ChatStreamError 与 ApiError 同构携带 status/code：走同一套 classifyAiError 分流
+	const carrier =
+		err instanceof ApiError || err instanceof ChatStreamError
+			? { status: err.status, code: err.code }
+			: undefined;
+	if (carrier) {
+		switch (classifyAiError(carrier)) {
+			case 'unauthorized':
+				emit('unauthorized');
+				return;
+			case 'key-required':
+				markAiKeyMissing();
+				emit('error', (err as Error).message || '军师没钥匙，先配一把 🔑');
+				emit('open-settings');
+				return;
+			case 'key-invalid':
+				emit('error', '密钥被上游拒了，已失效或欠费，请到设置中心重配 🔑');
+				emit('open-settings');
+				return;
+			case 'generic':
+				break;
+		}
+	} else if (isUnauthorizedError(err)) {
 		emit('unauthorized');
-		return;
-	}
-	if (err instanceof ApiError && err.code === 'AI_KEY_REQUIRED') {
-		markAiKeyMissing();
-		emit('error', err.message || '军师没钥匙，先配一把 🔑');
-		emit('open-settings');
-		return;
-	}
-	if (err instanceof ApiError && err.code === 'AI_KEY_INVALID') {
-		emit('error', '密钥被上游拒了，已失效或欠费，请到设置中心重配 🔑');
-		emit('open-settings');
 		return;
 	}
 	emit('error', err instanceof Error && err.message ? err.message : '军师陪聊翻车了 🫠');
@@ -78,9 +101,11 @@ const canSend = computed(() => inputText.value.trim().length > 0 && !streaming.v
 async function handleSend(): Promise<void> {
 	const msg = inputText.value.trim();
 	if (!msg || streaming.value) return;
-	inputText.value = '';
 	try {
 		await send(msg);
+		// 修复轮 C9（M4 输入保全）：只有发送成功才清空输入框；
+		// 失败（无钥匙/断网/流中出错）时文字原样保留，用户改完可直接重发
+		inputText.value = '';
 	} catch (err) {
 		fail(err);
 	}
@@ -216,6 +241,82 @@ function toggleToolTrace(msgId: string): void {
 	showToolTrace.value = { ...showToolTrace.value, [msgId]: !showToolTrace.value[msgId] };
 }
 
+/**
+ * 工具轨迹单一来源渲染（修复轮 C9 / L4）。
+ * 后端 persistOutcome 会把同一份 trace 双写：assistant.toolCalls（JSONB）+ 独立的 role:'tool' 行
+ * （content = JSON.stringify({ name, args, ok, brief })，且从不返回 toolName 字段），
+ * 旧模板两路都渲染导致"军师干了啥"出现两次。
+ * 规则：assistant 带 toolCalls → 只认 toolCalls；紧随其后的 tool 行一律跳过；
+ * 仅当 tool 行没有携带同批 toolCalls 的 assistant（历史数据/截断窗口）才独立渲染。
+ */
+interface ToolTraceRow {
+	kind: 'trace';
+	key: string;
+	name: string;
+	ok: boolean;
+	brief?: string;
+	/** 展开后显示的原始 JSON（tool 行原文；toolCalls 路径为序列化条目） */
+	detail: string;
+}
+
+interface MessageRow {
+	kind: 'message';
+	key: string;
+	msg: ChatMessage;
+}
+
+type ChatRow = MessageRow | ToolTraceRow;
+
+/** 从 tool 行 content 的 JSON 解析真实工具名（解析失败回退"工具"，原文留给展开区） */
+function parseToolRow(content: string): { name: string; ok: boolean; brief?: string } {
+	try {
+		const parsed = JSON.parse(content) as { name?: unknown; ok?: unknown; brief?: unknown };
+		return {
+			name: typeof parsed.name === 'string' && parsed.name !== '' ? parsed.name : '工具',
+			ok: parsed.ok !== false,
+			brief: typeof parsed.brief === 'string' ? parsed.brief : undefined,
+		};
+	} catch {
+		return { name: '工具', ok: true };
+	}
+}
+
+const chatRows = computed<ChatRow[]>(() => {
+	const rows: ChatRow[] = [];
+	let pendingTools: ChatMessage[] = [];
+	const flushTools = (): void => {
+		for (const t of pendingTools) {
+			const info = parseToolRow(t.content);
+			rows.push({
+				kind: 'trace',
+				key: t.id,
+				name: info.name,
+				ok: info.ok,
+				brief: info.brief,
+				detail: t.content,
+			});
+		}
+		pendingTools = [];
+	};
+	for (const msg of messages.value) {
+		if (msg.role === 'tool') {
+			// 暂存：看下一条 assistant 是否已带同批 toolCalls
+			pendingTools.push(msg);
+			continue;
+		}
+		const calls = Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0 ? (msg.toolCalls as ChatToolTrace[]) : null;
+		if (msg.role === 'assistant' && calls && pendingTools.length > 0) {
+			// 双写去重：trace 已在 assistant.toolCalls 里，跳过冗余 tool 行
+			pendingTools = [];
+		} else {
+			flushTools();
+		}
+		rows.push({ kind: 'message', key: msg.id, msg });
+	}
+	flushTools();
+	return rows;
+});
+
 /* ---------------- 滚动到底部 ---------------- */
 
 function scrollToBottom(): void {
@@ -305,7 +406,7 @@ function formatTime(iso: string): string {
 							@click="handleSelectSession(s.id)"
 						>
 							<span class="chat-session-title">{{ s.title || '新对话' }}</span>
-							<span class="chat-session-meta">{{ s.msgCount }}条 · {{ formatTime(s.updatedAt) }}</span>
+							<span class="chat-session-meta">{{ s.msgCount }}条 · {{ formatTime(s.lastActiveAt) }}</span>
 						</button>
 						<button
 							class="icon-btn chat-session-del"
@@ -340,7 +441,7 @@ function formatTime(iso: string): string {
 						<div class="chat-care-stats">
 							<span class="chat-care-stat chat-care-stat--over">逾期 {{ care.stats.overdue }}</span>
 							<span class="chat-care-stat chat-care-stat--today">今日 {{ care.stats.today }}</span>
-							<span class="chat-care-stat chat-care-stat--done">近7日 {{ care.stats.doneWeek }}</span>
+							<span class="chat-care-stat chat-care-stat--done">近7日有动静 {{ care.stats.doneWeek }}</span>
 						</div>
 					</section>
 					<p v-if="loadingMessages" class="chat-empty">军师翻记录中… 📜</p>
@@ -348,42 +449,43 @@ function formatTime(iso: string): string {
 						跟军师唠唠？它啥都能帮你整 💪
 					</p>
 
-					<!-- 消息气泡 -->
-					<div
-						v-for="msg in messages"
-						:key="msg.id"
-						class="chat-bubble"
-						:class="`chat-bubble--${msg.role}`"
-					>
-						<!-- tool 消息：折叠展示 -->
-						<template v-if="msg.role === 'tool'">
-							<button
-								class="chat-tool-toggle"
-								type="button"
-								@click="toggleToolTrace(msg.id)"
-							>
-								🔧 {{ msg.toolName || '工具' }}：{{ msg.content.slice(0, 40) }}
-								<span class="chat-tool-arrow">{{ showToolTrace[msg.id] ? '▼' : '▶' }}</span>
-							</button>
-							<pre v-if="showToolTrace[msg.id]" class="chat-tool-detail">{{ msg.content }}</pre>
-						</template>
+					<!-- 消息气泡（修复轮 C9：chatRows 单一来源渲染——tool 行与 assistant.toolCalls 双写去重） -->
+					<template v-for="row in chatRows" :key="row.key">
+					<!-- 独立 tool 轨迹行：仅当该消息没有同批 toolCalls 时才会出现在这里，工具名从 content JSON 解析 -->
+					<div v-if="row.kind === 'trace'" class="chat-bubble chat-bubble--tool">
+						<button
+							class="chat-tool-toggle"
+							type="button"
+							@click="toggleToolTrace(row.key)"
+						>
+							🔧 {{ row.name }}{{ row.ok ? '' : '（没办成）' }}
+							<span v-if="row.brief" class="chat-trace-brief">— {{ row.brief }}</span>
+							<span class="chat-tool-arrow">{{ showToolTrace[row.key] ? '▼' : '▶' }}</span>
+						</button>
+						<pre v-if="showToolTrace[row.key]" class="chat-tool-detail">{{ row.detail }}</pre>
+					</div>
 
+					<div
+						v-else
+						class="chat-bubble"
+						:class="`chat-bubble--${row.msg.role}`"
+					>
 						<!-- assistant 消息 -->
-						<template v-else-if="msg.role === 'assistant'">
-							<div class="chat-bubble-content">{{ msg.content }}</div>
-							<!-- 工具轨迹折叠 -->
-							<template v-if="msg.toolCalls && (msg.toolCalls as Array<{name:string}>).length">
+						<template v-if="row.msg.role === 'assistant'">
+							<div class="chat-bubble-content">{{ row.msg.content }}</div>
+							<!-- 工具轨迹折叠（单一来源：assistant.toolCalls 优先） -->
+							<template v-if="row.msg.toolCalls && (row.msg.toolCalls as ChatToolTrace[]).length">
 								<button
 									class="chat-tool-toggle"
 									type="button"
-									@click="toggleToolTrace(msg.id)"
+									@click="toggleToolTrace(row.msg.id)"
 								>
-									🛠️ 军师干了啥（{{ (msg.toolCalls as Array<{name:string}>).length }}步）
-									<span class="chat-tool-arrow">{{ showToolTrace[msg.id] ? '▼' : '▶' }}</span>
+									🛠️ 军师干了啥（{{ (row.msg.toolCalls as ChatToolTrace[]).length }}步）
+									<span class="chat-tool-arrow">{{ showToolTrace[row.msg.id] ? '▼' : '▶' }}</span>
 								</button>
-								<ul v-if="showToolTrace[msg.id]" class="chat-trace-list">
+								<ul v-if="showToolTrace[row.msg.id]" class="chat-trace-list">
 									<li
-										v-for="(tc, idx) in (msg.toolCalls as Array<{name:string;args?:unknown;ok:boolean;brief?:string}>)"
+										v-for="(tc, idx) in (row.msg.toolCalls as ChatToolTrace[])"
 										:key="idx"
 										class="chat-trace-item"
 										:class="{ ok: tc.ok, fail: !tc.ok }"
@@ -398,9 +500,10 @@ function formatTime(iso: string): string {
 
 						<!-- user 消息 -->
 						<template v-else>
-							<div class="chat-bubble-content">{{ msg.content }}</div>
+							<div class="chat-bubble-content">{{ row.msg.content }}</div>
 						</template>
 					</div>
+					</template>
 
 					<!-- 流式渲染中 -->
 					<div v-if="streaming" class="chat-bubble chat-bubble--assistant chat-bubble--streaming">

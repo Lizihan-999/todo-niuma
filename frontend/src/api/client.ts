@@ -332,21 +332,33 @@ export const kbApi = {
 };
 /* ---------------- 四期：陪伴面板 Chat ---------------- */
 
+/**
+ * 会话契约（修复轮 C9）：与后端 chat-repo.ts toSession() 逐字段对齐——
+ * { id, title: string|null, summary: string|null, msgCount, lastActiveAt }。
+ * 旧声明里的 createdAt/updatedAt 是虚构字段（后端从不返回），已删除。
+ */
 export interface ChatSession {
 	id: string;
-	title: string;
-	createdAt: string;
-	updatedAt: string;
+	title: string | null;
+	summary: string | null;
 	msgCount: number;
-	summary?: string;
+	lastActiveAt: string;
 }
 
+/**
+ * 消息契约（修复轮 C9）：与后端 chat-repo.ts toMessage() 对齐——
+ * 后端返回 toolCalls（JSONB，可能为 null）、sessionId、tokensIn/tokensOut（可能为 null），
+ * 且从不返回 toolName（工具名在 tool 行 content 的 JSON 里，由 ChatPanel 解析）。
+ * 本地乐观插入的消息没有 sessionId/tokens，故这三项声明为可选。
+ */
 export interface ChatMessage {
 	id: string;
+	sessionId?: string;
 	role: 'user' | 'assistant' | 'tool';
 	content: string;
-	toolCalls?: unknown[];
-	toolName?: string;
+	toolCalls?: unknown[] | null;
+	tokensIn?: number | null;
+	tokensOut?: number | null;
 	createdAt: string;
 }
 
@@ -378,7 +390,7 @@ export interface ChatJsonReply {
 
 /* ---------------- 四期阶段6：主动关怀（懒触发） ---------------- */
 
-/** 关怀统计三项：逾期数 / 今日待办 / 近 7 日完成 */
+/** 关怀统计三项：逾期数 / 今日待办 / 近 7 日有更新（有动静）的已完成任务数——修复轮 C9 口径修正，非严格"本周完成" */
 export interface CareStats {
 	overdue: number;
 	today: number;
@@ -419,18 +431,17 @@ export const chatApi = {
 	/**
 	 * 会话列表（最近活跃倒序）。
 	 * 四期阶段7 修复：后端 GET /api/chat/sessions 返回的是**裸数组**（阶段4 契约），
-	 * 旧实现取 data.sessions 会得到 undefined，进而打穿 ChatPanel 模板里的 sessions.length
-	 * （渲染期 TypeError → 面板空白）。这里两种形态都吃（裸数组 / { sessions } 包裹），
-	 * 并把后端的 lastActiveAt 归一到 ChatSession.updatedAt，使侧栏时间不再恒为空。
-	 * 返回类型与调用方语义完全不变。
+	 * { sessions } 包裹形态仅作防御性兼容。
+	 * 修复轮 C9：删除旧三级兜底（updatedAt ?? lastActiveAt ?? createdAt，其中两级是虚构字段），
+	 * 只做 snake_case 防御性归一（last_active_at → lastActiveAt）；后端真相 = chat-repo toSession 恒回 lastActiveAt。
 	 */
 	async listSessions(): Promise<ChatSession[]> {
 		const data = await request<ChatSession[] | { sessions?: ChatSession[] }>('/api/chat/sessions');
 		const list = Array.isArray(data) ? data : (data.sessions ?? []);
-		return list.map((s) => ({
-			...s,
-			updatedAt: s.updatedAt ?? (s as { lastActiveAt?: string }).lastActiveAt ?? s.createdAt,
-		}));
+		return list.map((s) => {
+			const snake = s as ChatSession & { last_active_at?: string };
+			return { ...s, lastActiveAt: snake.last_active_at ?? snake.lastActiveAt };
+		});
 	},
 
 	/**

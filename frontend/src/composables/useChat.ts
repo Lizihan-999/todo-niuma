@@ -146,11 +146,36 @@ interface SSEFrame {
 	data: string;
 }
 
+/**
+ * SSE error 帧的结构化错误（修复轮 C9 / M5）：
+ * 完整保留后端 errorPayload 的 code（AI_KEY_REQUIRED / AI_KEY_INVALID 等），
+ * 由 send() 上抛，ChatPanel 的 classifyAiError 统一分流——与流开启前的 HTTP ApiError 同一套路由，
+ * 杜绝"SSE 错误只会显示文案、不弹钥匙引导"的第二套分流。
+ * status 固定 0：流已以 200 开启，帧内不带 HTTP 状态，且绝不误触 401 登录失效路径。
+ */
+export class ChatStreamError extends Error {
+	readonly status = 0;
+	readonly code?: string;
+
+	constructor(message: string, code?: string) {
+		super(message);
+		this.name = 'ChatStreamError';
+		this.code = code;
+	}
+}
+
+/**
+ * done 帧最终内容为空时的前端兜底（修复轮 C9 / M3-frontend）：
+ * 后端 loop.ts 已有同款 EMPTY_REPLY_FALLBACK，这里是流式路径的最后一道保险
+ * （如降级/旧部署没兜住时不再渲染空气泡），文案与后端逐字一致。
+ */
+const EMPTY_REPLY_FALLBACK = '军师一时语塞，没憋出话来——主人再给点线索？';
+
 /** 手工解析 SSE 文本块为帧数组 */
 function parseSSEChunk(buffer: string): { frames: SSEFrame[]; remaining: string } {
 	const frames: SSEFrame[] = [];
-	// SSE 帧以双换行分隔
-	const parts = buffer.split('\n\n');
+	// SSE 帧以双换行分隔；修复轮 C9：兼容 CRLF 风格帧界（\r\n\r\n），代理/网关改写换行不再粘帧
+	const parts = buffer.split(/\r?\n\r?\n/);
 	// 最后一段可能不完整，留到下次
 	const remaining = parts.pop() ?? '';
 	for (const part of parts) {
@@ -159,7 +184,9 @@ function parseSSEChunk(buffer: string): { frames: SSEFrame[]; remaining: string 
 		if (part.startsWith(':')) continue;
 		let event: string | undefined;
 		const dataLines: string[] = [];
-		for (const line of part.split('\n')) {
+		for (const rawLine of part.split(/\r?\n/)) {
+			// 修复轮 C9：再剥一层残留的尾部 \r（帧界正则未覆盖的孤行场景）
+			const line = rawLine.replace(/\r$/, '');
 			if (line.startsWith('event:')) {
 				event = line.slice(6).trim();
 			} else if (line.startsWith('data:')) {
@@ -173,6 +200,9 @@ function parseSSEChunk(buffer: string): { frames: SSEFrame[]; remaining: string 
 	}
 	return { frames, remaining };
 }
+
+/** error 帧的结构化错误暂存：handleFrame 置入，send() 的帧循环取出统一抛出（每次 send 前复位） */
+let lastFrameError: ChatStreamError | null = null;
 
 /** 处理单个 SSE 帧 */
 function handleFrame(frame: SSEFrame, gen: number): 'continue' | 'done' | 'error' {
@@ -196,19 +226,18 @@ function handleFrame(frame: SSEFrame, gen: number): 'continue' | 'done' | 'error
 			const toolTrace = (payload.toolTrace ?? []) as ChatToolTrace[];
 			const u = payload.usage as ChatUsage | undefined;
 
-			// 将流式内容落为正式消息
-			if (streamContent.value) {
-				messages.value = [
-					...messages.value,
-					{
-						id: `local-${Date.now()}`,
-						role: 'assistant',
-						content: streamContent.value,
-						toolCalls: toolTrace.length > 0 ? toolTrace : undefined,
-						createdAt: new Date().toISOString(),
-					},
-				];
-			}
+			// 将流式内容落为正式消息；修复轮 C9（M3-frontend）：最终内容为空则用兜底文案，绝不渲染空气泡
+			const finalContent = streamContent.value.trim() ? streamContent.value : EMPTY_REPLY_FALLBACK;
+			messages.value = [
+				...messages.value,
+				{
+					id: `local-${Date.now()}`,
+					role: 'assistant',
+					content: finalContent,
+					toolCalls: toolTrace.length > 0 ? toolTrace : undefined,
+					createdAt: new Date().toISOString(),
+				},
+			];
 			streamContent.value = '';
 			toolEvents.value = [];
 			currentSessionId.value = sessionId;
@@ -225,10 +254,27 @@ function handleFrame(frame: SSEFrame, gen: number): 'continue' | 'done' | 'error
 		}
 
 		if (frame.event === 'error') {
-			error.value = payload.error ?? '军师翻车了';
+			// 修复轮 C9（M5）：保留后端 code，交由 send() 抛结构化 ChatStreamError、面板 classifyAiError 统一分流
+			const message = typeof payload.error === 'string' && payload.error !== '' ? payload.error : '军师翻车了';
+			const code = typeof payload.code === 'string' ? payload.code : undefined;
+			// 修复轮 C9（M4 输入/内容保全）：已流出的文字固化为一条 assistant 消息而非清空——
+			// 出错时后端尚未落库，刷新后这条会消失，文案里明确提示
+			if (streamContent.value.trim()) {
+				messages.value = [
+					...messages.value,
+					{
+						id: `local-${Date.now()}`,
+						role: 'assistant',
+						content: `${streamContent.value}\n\n（这条可能没存上，刷新后会消失）`,
+						createdAt: new Date().toISOString(),
+					},
+				];
+			}
+			error.value = message;
 			streaming.value = false;
 			streamContent.value = '';
 			toolEvents.value = [];
+			lastFrameError = code === undefined ? new ChatStreamError(message) : new ChatStreamError(message, code);
 			return 'error';
 		}
 
@@ -247,7 +293,9 @@ function handleFrame(frame: SSEFrame, gen: number): 'continue' | 'done' | 'error
 
 /**
  * 发送消息：走 SSE 流式解析。
- * 错误原样上抛（ApiError），由调用方分流 401/402/AI_KEY_INVALID。
+ * 错误一律上抛（流开启前 = ApiError；流中 error 帧 = 结构化 ChatStreamError，保留 payload.code），
+ * 由调用方（ChatPanel classifyAiError）统一分流 401/402/AI_KEY_REQUIRED/AI_KEY_INVALID；
+ * 修复轮 C9：抛错即失败——调用方据此保全输入框文本，成功 resolve 才清空。
  */
 async function send(message: string, model?: string): Promise<void> {
 	if (!message.trim()) return;
@@ -330,6 +378,7 @@ async function send(message: string, model?: string): Promise<void> {
 
 		const decoder = new TextDecoder();
 		let buffer = '';
+		lastFrameError = null;
 
 		while (true) {
 			const { done, value } = await reader.read();
@@ -346,9 +395,15 @@ async function send(message: string, model?: string): Promise<void> {
 
 			for (const frame of frames) {
 				const result = handleFrame(frame, gen);
-				if (result === 'done' || result === 'error') {
-					if (result === 'done') void fetchSessions().catch(() => {});
+				if (result === 'done') {
+					void fetchSessions().catch(() => {});
 					return;
+				}
+				if (result === 'error') {
+					// 修复轮 C9（M5）：error 帧不再静默 return——抛结构化错误（带 code），
+					// 与流前 HTTP 错误共用面板 classifyAiError 分流；已流出文字已在 handleFrame 内固化
+					void fetchSessions().catch(() => {});
+					throw lastFrameError ?? new ChatStreamError(error.value || '军师翻车了');
 				}
 			}
 		}
@@ -373,7 +428,31 @@ async function send(message: string, model?: string): Promise<void> {
 		}
 	} catch (err) {
 		if (!isCurrent(gen)) return;
+		streamAbort = null;
 		streaming.value = false;
+		if (err instanceof ChatStreamError) {
+			// error 帧：handleFrame 已固化 streamContent 并写好 error.value，直接上抛给面板分流
+			toolEvents.value = [];
+			throw err;
+		}
+		if (err instanceof DOMException && err.name === 'AbortError') {
+			// 主动中止（clear() 登出/切号）：代际已失效则上方早退；走到这里说明是本页主动取消，静默收敛
+			streamContent.value = '';
+			toolEvents.value = [];
+			return;
+		}
+		// 传输层错误（断网/上游断流）：修复轮 C9（M4）已流出的文字同样固化保全，再上抛分流
+		if (streamContent.value.trim()) {
+			messages.value = [
+				...messages.value,
+				{
+					id: `local-${Date.now()}`,
+					role: 'assistant',
+					content: `${streamContent.value}\n\n（这条可能没存上，刷新后会消失）`,
+					createdAt: new Date().toISOString(),
+				},
+			];
+		}
 		streamContent.value = '';
 		toolEvents.value = [];
 		throw err; // 上抛给调用方分流
