@@ -72,6 +72,7 @@ function clear(): void {
 	error.value = '';
 	// 四期阶段6：登出/切换账号清零主动关怀，杜绝跨账号残留（与上方状态同款代际守卫）
 	care.value = null;
+	careFetched = false;
 	// C10-2：登出/切号清零记忆，杜绝跨账号残留
 	memories.value = [];
 }
@@ -468,12 +469,17 @@ async function send(message: string, model?: string): Promise<void> {
 
 /* ---------------- 主动关怀（四期阶段6：懒触发） ---------------- */
 
+/** M-5 防重复标记：模块级，clear() 时复位；保证面板反复开合只拉一次 */
+let careFetched = false;
+
 /**
- * 拉取主动关怀留言：首屏任务列表就绪后由 App 异步调用（不 await、不阻塞）。
+ * 拉取主动关怀留言：ChatPanel 首次挂载时懒触发（不 await、不阻塞）。
  * chatApi.getCare() 已把网络/非 200 异常吞成 null，本函数不再抛；
  * 接入既有代际守卫：请求返回时若已登出/切换账号（gen 失效），结果作废，防跨账号残留。
  */
 async function loadCare(): Promise<void> {
+	if (careFetched) return;
+	careFetched = true;
 	const gen = stamp();
 	const result = await chatApi.getCare();
 	if (!isCurrent(gen)) return;

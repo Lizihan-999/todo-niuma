@@ -317,13 +317,11 @@ export async function hybridSearch(
 	const query = deps.query.trim();
 	if (query === '' || topK <= 0) return [];
 
-	// 降级链：AI_HYBRID=off → 纯向量 → 纯 ILIKE → []；否则 混合 → 纯向量 → 纯 ILIKE → []
+	// M-1 修复：AI_HYBRID=off → 仅纯向量（embed 失败即返回 []，与三期语义一致，不再兜底 ILIKE）；
+	// 未关闭时保持 混合 → 纯向量 → 纯 ILIKE → [] 三级降级不变。
 	const hybridOff = flagOff('AI_HYBRID');
 	const steps: Array<() => Promise<HybridCandidate[]>> = hybridOff
-		? [
-				() => pureVectorCandidates(kind, deps.apiKey, deps.userId, query, topK),
-				() => pureIlLikeCandidates(kind, deps.userId, query, topK),
-			]
+		? [() => pureVectorCandidates(kind, deps.apiKey, deps.userId, query, topK)]
 		: [
 				() => mixedCandidates(kind, deps.apiKey, deps.userId, query),
 				() => pureVectorCandidates(kind, deps.apiKey, deps.userId, query, topK),

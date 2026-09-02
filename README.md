@@ -103,13 +103,24 @@ corepack pnpm dev:frontend
 
 ### 构建与部署
 
-```powershell
-# 前端构建（vue-tsc 类型检查 + Vite 打包）
-corepack pnpm --filter @todo/frontend build
-
-# 部署到生产环境
-vercel --prod
-```
+> **硬门禁：先 migrate 后 deploy**
+>
+> 每次部署前 **必须** 先执行数据库迁移，确保 schema 与代码同步：
+>
+> ```powershell
+> # 1. 迁移（幂等，可重复执行）
+> corepack pnpm --filter backend migrate
+>
+> # 2. 前端构建
+> corepack pnpm --filter @todo/frontend build
+>
+> # 3. 部署到生产环境
+> vercel --prod
+> ```
+>
+> 若跳过 migrate 直接部署，新增列（如 `chat_messages.seq`）在生产库缺失，
+> 相关端点将产生不可预期的查询错误。后端启动时仅 console.error 告警、不阻断服务，
+> 但功能会降级——务必在 CI/CD 流水线中将 migrate 步骤置于 deploy 之前。
 
 Vercel 会自动识别 `vercel.json` 中的多服务声明，分别构建 frontend（Vite）和 backend（Serverless Function）。
 

@@ -7,6 +7,8 @@
  * - AI_AGENT=off 逃生门：直接单轮 chatPlain（普通陪聊，无工具）。
  * - onEvent 供 SSE 工具进度帧；onDelta 存在时最终答复走 chatStream 真流式（未流式的收敛答复
  *   由路由层以整帧补发）。
+ * - CP3 后置补偿：主循环结束后，若用户消息命中记忆写入意图但无成功 write_memory 工具调用，
+ *   强制追加一轮受限工具轮（bounded 1 轮，仅暴露 write_memory），确保记忆落库。
  */
 import {
 	chatPlain,
@@ -14,6 +16,7 @@ import {
 	chatTools,
 	getDefaultTextModel,
 	type AgentChatMessage,
+	type ChatToolDef,
 	type ChatToolsOutcome,
 	type UsageInfo,
 } from '../ai/client.js';
@@ -39,6 +42,23 @@ const DEGRADE_NOTE = '（军师掐指一算：刚才掐算太久差点超时，�
 
 /** 收敛轮模型没吐字时的兜底文案 */
 const EMPTY_REPLY_FALLBACK = '军师一时语塞，没憋出话来——主人再给点线索？';
+
+/**
+ * CP3：记忆写入意图检测正则（克制范围，避免误判）。
+ * 命中任一模式即认为用户有明确的记忆写入意图。
+ */
+const MEMORY_INTENT_RE =
+	/(?:记住|记一下|帮我记|别忘了|记好|你记着|帮我记一下|我对.{1,30}过敏|我喜欢|我讨厌|我不吃|我不喜欢|我习惯|我偏好|以后都|每次都要|别再提醒|不要再提醒)/;
+
+/** CP3 补偿轮的强化系统指令（仅限补偿轮使用，不进入常规对话） */
+const COMPENSATION_SYSTEM = `你是记忆落库执行器。用户的消息包含需要长期记住的信息，但上一轮未成功调用 write_memory 工具。
+你现在必须立即调用 write_memory 将该信息落库。
+
+规则：
+1. 从用户原始消息中提取需要记住的核心信息，用简洁中文概括（≤500 字）；
+2. kind 选择：个人事实/身份/过敏→fact，喜好/厌恶/偏好→preference，行为习惯/规律→observation；
+3. 必须调用 write_memory 工具，不得只输出文本；
+4. 如果信息包含多个独立记忆点，最多记 2 条（受预算限制）。`;
 
 export interface AgentEvent {
 	type: 'tool_start' | 'tool_result';
@@ -94,6 +114,27 @@ function addUsage(sum: UsageSum, usage: UsageInfo | undefined): void {
 function argsBrief(args: Record<string, unknown>): string {
 	const text = JSON.stringify(args);
 	return text.length > 80 ? `${text.slice(0, 80)}…` : text;
+}
+
+/** CP3：从消息列中提取最后一条用户消息文本 */
+function lastUserMessage(messages: AgentChatMessage[]): string {
+	for (let i = messages.length - 1; i >= 0; i -= 1) {
+		if (messages[i].role === 'user' && typeof messages[i].content === 'string') {
+			return messages[i].content as string;
+		}
+	}
+	return '';
+}
+
+/** CP3：检测用户消息是否命中记忆写入意图 */
+function hasMemoryWriteIntent(messages: AgentChatMessage[]): boolean {
+	const text = lastUserMessage(messages);
+	return text !== '' && MEMORY_INTENT_RE.test(text);
+}
+
+/** CP3：检测本轮是否有成功的 write_memory 工具调用 */
+function hasSuccessfulWriteMemory(toolTrace: ToolTraceEntry[]): boolean {
+	return toolTrace.some((t) => t.name === 'write_memory' && t.ok);
 }
 
 /**
@@ -244,6 +285,91 @@ export async function runAgent(deps: AgentRunDeps): Promise<AgentResult> {
 			});
 		}
 	}
+
+	// ─── CP3 后置补偿机制 ───────────────────────────────────────────────────────────
+	// 条件：① 用户消息命中记忆写入意图；② 本轮无成功的 write_memory 调用；③ 写预算未耗尽；④ 信号未中止
+	// 动作：强制追加一轮受限工具轮（仅暴露 write_memory），用强化指令要求模型立即落库该记忆。
+	// bounded：最多 1 轮补偿，仍尊重 writeBudget（≤2 次/轮、≤500 字/条、embed、content_hash 去重）。
+	if (
+		hasMemoryWriteIntent(deps.messages) &&
+		!hasSuccessfulWriteMemory(toolTrace) &&
+		ctx.writeBudget.used < ctx.writeBudget.max &&
+		!signal.aborted
+	) {
+		try {
+			const userMsg = lastUserMessage(deps.messages);
+			// 仅暴露 write_memory 工具（受限工具轮）
+			const writeMemoryDef: ChatToolDef[] = [
+				{
+					type: 'function',
+					function: {
+						name: 'write_memory',
+						description:
+							'把值得长期记住的信息写入主人的记忆库（≤500 字）。kind 取 fact|preference|observation|recap。',
+						parameters: {
+							type: 'object',
+							properties: {
+								kind: {
+									type: 'string',
+									enum: ['fact', 'preference', 'observation', 'recap'],
+									description: 'fact=事实、preference=偏好、observation=观察、recap=阶段回顾',
+								},
+								content: { type: 'string', description: '记忆内容（非空，≤500 字）' },
+							},
+							required: ['kind', 'content'],
+							additionalProperties: false,
+						},
+					},
+				},
+			];
+			const compensationMessages: AgentChatMessage[] = [
+				{ role: 'system', content: COMPENSATION_SYSTEM },
+				{ role: 'user', content: userMsg },
+			];
+			const compOutcome = await chatTools(
+				deps.apiKey,
+				compensationMessages,
+				writeMemoryDef,
+				toolCallOpts,
+			);
+			addUsage(usageSum, compOutcome.usage);
+
+			// 执行补偿轮返回的 write_memory 调用
+			if (compOutcome.toolCalls.length > 0) {
+				const writeMemoryTool = toolByName.get('write_memory')!;
+				const compExecuted = await Promise.all(
+					compOutcome.toolCalls
+						.filter((tc) => tc.name === 'write_memory')
+						.map(async (tc) => {
+							deps.onEvent?.({
+								type: 'tool_start',
+								name: tc.name,
+								brief: argsBrief(tc.arguments),
+							});
+							let output: ToolRunResult;
+							try {
+								output = await writeMemoryTool.run(tc.arguments, ctx);
+							} catch (err) {
+								output = {
+									ok: false,
+									error: `执行出错：${(err instanceof Error ? err.message : String(err)).slice(0, 200)}`,
+								};
+							}
+							const ok = output.ok !== false;
+							const brief = output.summary ?? (ok ? '办妥' : '没办成');
+							toolTrace.push({ name: tc.name, args: tc.arguments, ok, brief });
+							deps.onEvent?.({ type: 'tool_result', name: tc.name, brief });
+							return { toolCall: tc, output };
+						}),
+				);
+				// 补偿轮的工具结果不喂回模型（不需要再生成回复，主回复已在上方完成）
+				void compExecuted;
+			}
+		} catch {
+			// 补偿轮本身失败（超时/网络等）：静默——不影响已生成的回复，不向前端抛新错误
+		}
+	}
+	// ─── CP3 后置补偿结束 ───────────────────────────────────────────────────────────
 
 	if (reply === '') reply = EMPTY_REPLY_FALLBACK;
 	// 收敛轮/降级外的非流式整段答复：以单帧补发，保证 SSE 侧总能收到 data 帧

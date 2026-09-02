@@ -84,6 +84,18 @@ async function request<T>(url: string, init?: RequestInit, signal?: AbortSignal)
 	return data as T;
 }
 
+/**
+ * C-2: 为既有端点统一注入 15s 超时，防止 Vercel maxDuration=300 外溢导致用户面对超长 spinner。
+ * 若调用方已传入 signal，使用 AbortSignal.any 合并（任一触发即 abort）；
+ * AbortSignal.any 兼容 Chrome 116+ / Firefox 124+ / Safari 17.4+（本项目目标浏览器均覆盖）。
+ * chatApi（SSE 长连接）不走此超时。
+ */
+function withTimeout(outerSignal?: AbortSignal): AbortSignal {
+	const timeout = AbortSignal.timeout(15_000);
+	if (!outerSignal) return timeout;
+	return AbortSignal.any([outerSignal, timeout]);
+}
+
 export interface TaskQuery {
 	tagId?: string;
 	completed?: boolean;
@@ -99,25 +111,25 @@ export const taskApi = {
 		if (query.sortBy) params.set('sortBy', query.sortBy);
 		if (query.order) params.set('order', query.order);
 		const qs = params.toString();
-		return request<Task[]>(`/api/tasks${qs ? `?${qs}` : ''}`);
+		return request<Task[]>(`/api/tasks${qs ? `?${qs}` : ''}`, undefined, withTimeout());
 	},
 
 	create(input: TaskCreateInput): Promise<Task> {
 		return request<Task>('/api/tasks', {
 			method: 'POST',
 			body: JSON.stringify(input),
-		});
+		}, withTimeout());
 	},
 
 	update(id: string, input: TaskUpdateInput): Promise<Task> {
 		return request<Task>(`/api/tasks/${id}`, {
 			method: 'PATCH',
 			body: JSON.stringify(input),
-		});
+		}, withTimeout());
 	},
 
 	remove(id: string): Promise<void> {
-		return request<void>(`/api/tasks/${id}`, { method: 'DELETE' });
+		return request<void>(`/api/tasks/${id}`, { method: 'DELETE' }, withTimeout());
 	},
 
 	/** AI 一期批量入库：任一非法整体 400（后端指明第几条），上限 20 条 */
@@ -125,31 +137,31 @@ export const taskApi = {
 		return request<Task[]>('/api/tasks/batch', {
 			method: 'POST',
 			body: JSON.stringify({ tasks }),
-		});
+		}, withTimeout());
 	},
 };
 
 export const tagApi = {
 	list(): Promise<Tag[]> {
-		return request<Tag[]>('/api/tags');
+		return request<Tag[]>('/api/tags', undefined, withTimeout());
 	},
 
 	create(input: TagCreateInput): Promise<Tag> {
 		return request<Tag>('/api/tags', {
 			method: 'POST',
 			body: JSON.stringify(input),
-		});
+		}, withTimeout());
 	},
 
 	update(id: string, input: TagUpdateInput): Promise<Tag> {
 		return request<Tag>(`/api/tags/${id}`, {
 			method: 'PATCH',
 			body: JSON.stringify(input),
-		});
+		}, withTimeout());
 	},
 
 	remove(id: string): Promise<void> {
-		return request<void>(`/api/tags/${id}`, { method: 'DELETE' });
+		return request<void>(`/api/tags/${id}`, { method: 'DELETE' }, withTimeout());
 	},
 };
 
@@ -222,21 +234,21 @@ export interface AiTranscribeResult {
 
 export const aiApi = {
 	models(): Promise<AiModelCatalog> {
-		return request<AiModelCatalog>('/api/ai/models');
+		return request<AiModelCatalog>('/api/ai/models', undefined, withTimeout());
 	},
 
 	parseText(input: { text: string; model?: string }): Promise<AiParseResult> {
 		return request<AiParseResult>('/api/ai/parse-text', {
 			method: 'POST',
 			body: JSON.stringify(input),
-		});
+		}, withTimeout());
 	},
 
 	parseImage(input: { image: string; model?: string }): Promise<AiParseResult> {
 		return request<AiParseResult>('/api/ai/parse-image', {
 			method: 'POST',
 			body: JSON.stringify(input),
-		});
+		}, withTimeout());
 	},
 
 	/** 排班：服务端直接读当前用户未完成任务 */
@@ -244,7 +256,7 @@ export const aiApi = {
 		return request<AiRankResult>('/api/ai/rank', {
 			method: 'POST',
 			body: JSON.stringify(input),
-		});
+		}, withTimeout());
 	},
 
 	/**
@@ -259,7 +271,7 @@ export const aiApi = {
 				method: 'POST',
 				body: JSON.stringify(input),
 			},
-			signal,
+			withTimeout(signal),
 		);
 	},
 };
@@ -269,7 +281,7 @@ export const aiApi = {
 export const profileApi = {
 	/** 个人信息 + 钥匙掩码；401 由调用方按登录失效处理 */
 	get(): Promise<UserProfile> {
-		return request<UserProfile>('/api/profile');
+		return request<UserProfile>('/api/profile', undefined, withTimeout());
 	},
 
 	/** PATCH 语义：键存在才更新，显式 null 清除；后端回全量档案 */
@@ -277,7 +289,7 @@ export const profileApi = {
 		return request<UserProfile>('/api/profile', {
 			method: 'PATCH',
 			body: JSON.stringify(patch),
-		});
+		}, withTimeout());
 	},
 
 	/** 配置/更换钥匙：后端实测后才 201，仅回掩码（400 无效/502 连不上/503 缺主密钥） */
@@ -285,11 +297,11 @@ export const profileApi = {
 		return request<AiKeyInfo>('/api/profile/api-key', {
 			method: 'PUT',
 			body: JSON.stringify({ key }),
-		});
+		}, withTimeout());
 	},
 
 	deleteApiKey(): Promise<void> {
-		return request<void>('/api/profile/api-key', { method: 'DELETE' });
+		return request<void>('/api/profile/api-key', { method: 'DELETE' }, withTimeout());
 	},
 };
 
@@ -306,7 +318,7 @@ export const kbApi = {
 	/** 列表；带 q 走语义检索（后端检索失败降级关键词） */
 	async list(q?: string): Promise<KbItem[]> {
 		const qs = q ? `?q=${encodeURIComponent(q)}` : '';
-		const data = await request<{ items: KbItem[] }>(`/api/kb/items${qs}`);
+		const data = await request<{ items: KbItem[] }>(`/api/kb/items${qs}`, undefined, withTimeout());
 		return data.items;
 	},
 
@@ -315,7 +327,7 @@ export const kbApi = {
 		return request<KbItem>('/api/kb/items', {
 			method: 'POST',
 			body: JSON.stringify(input),
-		});
+		}, withTimeout());
 	},
 
 	/** 批量创建（≤20 条）：重复条目不入库由 deduped 告知；400 指明第几条 */
@@ -323,11 +335,11 @@ export const kbApi = {
 		return request<KbBatchResult>('/api/kb/items/batch', {
 			method: 'POST',
 			body: JSON.stringify({ items }),
-		});
+		}, withTimeout());
 	},
 
 	remove(id: string): Promise<void> {
-		return request<void>(`/api/kb/items/${id}`, { method: 'DELETE' });
+		return request<void>(`/api/kb/items/${id}`, { method: 'DELETE' }, withTimeout());
 	},
 };
 /* ---------------- 四期：陪伴面板 Chat ---------------- */

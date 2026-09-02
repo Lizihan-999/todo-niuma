@@ -88,6 +88,7 @@ const {
 	newSession,
 	send,
 	care,
+	loadCare,
 	dismissCare,
 	memories,
 	loadingMemories,
@@ -362,6 +363,8 @@ onMounted(async () => {
 	}
 	// C10-2：面板打开时异步拉取记忆（不阻塞会话列表渲染）
 	void fetchMemories();
+	// M-5：关怀懒触发——面板首次挂载时才拉取（useChat 内 careFetched 防重复）
+	void loadCare();
 });
 
 /* ---------------- 卸载清理（四期阶段7） ---------------- */

@@ -71,7 +71,7 @@ const { profile, avatarUrl, fetchProfile, markAiKeyMissing, reset: resetProfile 
 // 修复(p3)：军师草稿是模块级单例，账号切换/登出时统一清零，杜绝跨账号草稿泄漏
 const { clear: clearAiDrafts } = useAiDrafts();
 // 四期：陪聊单例清零，杜绝跨账号会话残留
-const { clear: clearChat, loadCare } = useChat();
+const { clear: clearChat } = useChat();
 // 修复轮 C8（M6）：语音输入同为模块级单例，登出/切号时复位，杜绝跨账号转写残留
 const { resetVoice } = useVoiceInput();
 
@@ -146,10 +146,6 @@ async function boot(): Promise<void> {
 	if (results[0].status === 'rejected') {
 		bootError.value = '标签间塌房了，稍后再试';
 	}
-	// 四期阶段6：首屏任务列表就绪后异步拉主动关怀（不 await、不阻塞首屏，失败已在 getCare 内静默）
-	// 修复轮 C8（接受风险，仅文档化，不改逻辑）：boot 无条件调 care，但服务端 24h 缓存已前置挡住付费路径——
-	// 距上次生成不足 24h 只命中缓存/返回 null，真实成本 = 1 次轻量查询，评审裁决为接受风险。
-	void loadCare();
 }
 
 /** 业务请求收到 401（登录失效）→ 重置为未登录态回到登录页 */

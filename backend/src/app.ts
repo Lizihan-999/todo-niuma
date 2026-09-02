@@ -9,7 +9,7 @@ import { createKbRouter } from './routes/kb.js';
 import { createProfileRouter } from './routes/profile.js';
 import { createTagsRouter } from './routes/tags.js';
 import { createTasksRouter } from './routes/tasks.js';
-import { getDatabaseUrl } from './db.js';
+import { getDatabaseUrl, withRetry } from './db.js';
 import { JsonRepo, PostgresRepo, type TodoRepo } from './repo.js';
 
 export interface ApiError extends Error {
@@ -121,6 +121,35 @@ function createDefaultRepo(): { repo: TodoRepo; kind: RepoKind } {
 	return { repo: new JsonRepo(), kind: 'json' };
 }
 
+/**
+ * C-1 启动自检（fire-and-forget）：只读查 information_schema.columns 判断 chat_messages.seq 是否存在。
+ * 缺失时 console.error 明确告警（提示需先跑 migrate），但严禁抛错或阻断启动——
+ * 否则会拖死三期既有端点（它们不依赖 seq 列）。
+ */
+function schemaSelfCheck(): void {
+	if (!getDatabaseUrl()) return; // 无云库（JsonRepo 模式）不检
+	withRetry(
+		(sql) =>
+			sql`SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'chat_messages' AND column_name = 'seq'`,
+	)
+		.then((rows) => {
+			if ((rows as unknown[]).length === 0) {
+				console.error(
+					'[app] ⚠️ schema 漂移告警：chat_messages.seq 列不存在！' +
+						'请先执行 "pnpm --filter backend migrate" 完成迁移，再部署/重启服务。' +
+						'（本告警不阻断启动，但消息排序功能将降级。）',
+				);
+			}
+		})
+		.catch((err) => {
+			// 自检本身失败（网络/权限）：仅告警，绝不阻断
+			console.error('[app] schema 自检查询失败（不阻断启动）:', err);
+		});
+}
+
 const { repo, kind } = createDefaultRepo();
+
+// 启动时异步自检 schema（fire-and-forget，不阻塞模块导出）
+schemaSelfCheck();
 
 export default createApp(repo, kind);
