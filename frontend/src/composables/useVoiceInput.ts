@@ -1,6 +1,7 @@
 import { ref } from 'vue';
 
 import { aiApi } from '@/api/client';
+import { createGeneration } from '@/composables/generation';
 import { isMicSupported, MicRecorder } from '@/utils/asrCapture';
 
 /**
@@ -41,6 +42,16 @@ const supported = ref<boolean>(detectSupport());
 let recorder: MicRecorder | null = null;
 let maxTimer: number | null = null;
 let tickTimer: number | null = null;
+
+/**
+ * 代际守卫（修复轮 C8 / M6）：本模块此前完全没有代际计数器——
+ * A 账号录音送识别途中登出/切号，转写结果会写回给 B 账号（真实跨账户泄漏）。
+ * 与 useChat / useAiDrafts 同款语义：await 前 stamp，写回前 isCurrent，reset/cancel 时 bump。
+ */
+const { stamp, isCurrent, bump } = createGeneration();
+
+/** 在途转写请求的取消句柄：cancelVoice/resetVoice 时 abort，立刻止损 */
+let transcribeAbort: AbortController | null = null;
 
 function detectSupport(): boolean {
 	try {
@@ -150,8 +161,16 @@ async function stopVoice(): Promise<void> {
 	seconds.value = Math.floor(clip.seconds);
 	errorText.value = '';
 
+	// 代际守卫：await 上游前取 stamp 并挂 abort 句柄（reset/cancel 时中止 + 作废）
+	const gen = stamp();
+	const controller = new AbortController();
+	transcribeAbort = controller;
+
 	try {
-		const result = await aiApi.transcribe({ audio: clip.base64 });
+		const result = await aiApi.transcribe({ audio: clip.base64 }, controller.signal);
+		transcribeAbort = null;
+		// 期间发生过登出/切号：结果作废，绝不写 transcript/lastError/status（M6 跨账户转写泄漏）
+		if (!isCurrent(gen)) return;
 		const text = typeof result?.text === 'string' ? result.text.trim() : '';
 		status.value = 'idle';
 		if (text === '') {
@@ -162,15 +181,21 @@ async function stopVoice(): Promise<void> {
 		}
 		transcript.value = text;
 	} catch (err) {
+		transcribeAbort = null;
+		// 主动 abort（cancel/reset）或代际已失效：静默丢弃，不落错误状态
+		if (!isCurrent(gen)) return;
 		status.value = 'error';
 		errorText.value = err instanceof Error && err.message ? err.message : '语音转写翻车了 🫠 先手打吧';
 		lastError.value = err;
 	}
 }
 
-/** 放弃本次录音：麦克风指示灯立刻熄灭，不产生任何请求 */
+/** 放弃本次录音：麦克风指示灯立刻熄灭；在途转写请求同步中止 + 代际作废 */
 function cancelVoice(): void {
 	clearTimers();
+	transcribeAbort?.abort();
+	transcribeAbort = null;
+	bump();
 	if (recorder !== null) {
 		recorder.cancel();
 		recorder = null;

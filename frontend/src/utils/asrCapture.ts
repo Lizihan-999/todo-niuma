@@ -44,42 +44,50 @@ export class MicRecorder {
 	/** 申请麦克风并开始采集 PCM 帧；无权限/不支持会抛（由调用方降级为手输） */
 	async start(): Promise<void> {
 		this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-		const Ctx =
-			window.AudioContext ||
-			(window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-		this.audioContext = new Ctx();
-		this.inputSampleRate = this.audioContext.sampleRate;
-		this.source = this.audioContext.createMediaStreamSource(this.stream);
-		this.processor = this.audioContext.createScriptProcessor(PROCESSOR_BUFFER_SIZE, 1, 1);
-		this.chunks = [];
-		this.capturedSamples = 0;
-		this.processor.onaudioprocess = (e) => {
-			// 必须拷贝：底层 buffer 会被音频线程复用
-			const frame = new Float32Array(e.inputBuffer.getChannelData(0));
-			this.chunks.push(frame);
-			this.capturedSamples += frame.length;
-		};
-		this.source.connect(this.processor);
-		// 接到 destination 才会被拉取（输出是静音的，不会外放）
-		this.processor.connect(this.audioContext.destination);
+		// 修复轮 C8（M7）：getUserMedia 成功后任何一步翻车（AudioContext 被策略拒绝/建节点失败）
+		// 都必须释放已拿到的 MediaStream——否则麦克风指示灯常亮、设备被独占，然后原样上抛由调用方降级
+		try {
+			const Ctx =
+				window.AudioContext ||
+				(window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+			this.audioContext = new Ctx();
+			this.inputSampleRate = this.audioContext.sampleRate;
+			this.source = this.audioContext.createMediaStreamSource(this.stream);
+			this.processor = this.audioContext.createScriptProcessor(PROCESSOR_BUFFER_SIZE, 1, 1);
+			this.chunks = [];
+			this.capturedSamples = 0;
+			this.processor.onaudioprocess = (e) => {
+				// 必须拷贝：底层 buffer 会被音频线程复用
+				const frame = new Float32Array(e.inputBuffer.getChannelData(0));
+				this.chunks.push(frame);
+				this.capturedSamples += frame.length;
+			};
+			this.source.connect(this.processor);
+			// 接到 destination 才会被拉取（输出是静音的，不会外放）
+			this.processor.connect(this.audioContext.destination);
+		} catch (err) {
+			await this.cleanup();
+			throw err;
+		}
 	}
 
 	/** 停止采集并返回 base64 WAV（16kHz·mono·16bit） */
 	async stop(): Promise<CapturedClip> {
 		const merged = mergeChunks(this.chunks);
 		const seconds = this.elapsedSeconds;
-		this.cleanup();
+		await this.cleanup();
 		const resampled = resampleTo16k(merged, this.inputSampleRate);
 		const wav = encodeWav(resampled, TARGET_SAMPLE_RATE);
 		return { base64: arrayBufferToBase64(wav), mime: 'audio/wav', seconds };
 	}
 
-	/** 放弃本次录音（不产出音频），麦克风指示灯立刻熄灭 */
+	/** 放弃本次录音（不产出音频），麦克风指示灯立刻熄灭（cleanup 是 fire-and-forget，指示灯随 track.stop() 即刻熄灭） */
 	cancel(): void {
-		this.cleanup();
+		void this.cleanup();
 	}
 
-	private cleanup(): void {
+	/** 释放全部采集资源（麦克风轨道/节点/AudioContext）；async 以便 start() 失败路径能 await close() 完成 */
+	private async cleanup(): Promise<void> {
 		this.processor?.disconnect();
 		this.source?.disconnect();
 		this.processor = null;
@@ -87,7 +95,7 @@ export class MicRecorder {
 		this.stream?.getTracks().forEach((track) => track.stop());
 		this.stream = null;
 		if (this.audioContext && this.audioContext.state !== 'closed') {
-			void this.audioContext.close();
+			await this.audioContext.close().catch(() => {});
 		}
 		this.audioContext = null;
 		this.chunks = [];
@@ -117,7 +125,15 @@ function mergeChunks(chunks: Float32Array[]): Float32Array {
 	return out;
 }
 
-/** 线性插值降采样到 16kHz（输入通常是 44.1/48kHz） */
+/**
+ * 线性插值降采样到 16kHz（输入通常是 44.1/48kHz）。
+ *
+ * 修复轮 C8（M8 抗混叠取舍，接受风险，仅文档化）：
+ * 这里只做线性插值抽取，没有先过抗混叠低通滤波器——44.1/48kHz 中高于 8kHz（16kHz 的奈奎斯特频率）
+ * 的成分会折叠回语音频段，理论上引入混叠失真。生产 ASR 冒烟已验证识别率可接受：
+ * 语音有效能量集中在 4kHz 以下，线性插值本身对高频也有约 -6dB 的衰减作用；
+ * 严格的多相（polyphase）低通 + 抽取滤波链本轮推迟，若后续实测出现高频噪声环境识别劣化再补。
+ */
 function resampleTo16k(samples: Float32Array, inputRate: number): Float32Array {
 	if (!samples.length || inputRate === TARGET_SAMPLE_RATE) return samples;
 	const ratio = inputRate / TARGET_SAMPLE_RATE;

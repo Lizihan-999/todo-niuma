@@ -43,12 +43,14 @@ export function isUnauthorizedError(err: unknown): boolean {
 	return err instanceof ApiError && err.isUnauthorized;
 }
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
+/** signal 为修复轮 C8 加性参数：默认 undefined，既有调用方零行为变化；传入时透传 fetch 支持中途 abort */
+async function request<T>(url: string, init?: RequestInit, signal?: AbortSignal): Promise<T> {
 	const res = await fetch(url, {
 		...init,
 		// 凭证是 httpOnly cookie：前端不存任何 token，靠浏览器自动携带；显式声明保证各场景都带上
 		credentials: 'include',
 		headers: init?.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+		signal,
 	});
 
 	// 204 无响应体，直接返回
@@ -250,11 +252,15 @@ export const aiApi = {
 	 * 400 音频非法/超长/模型越界（含 AI_KEY_INVALID 钥匙被上游拒）；402 AI_KEY_REQUIRED 无钥匙；
 	 * 503 上游异常或 AI_ASR=off；504 上游超时。全部沿用既有错误语义，调用方按既有 fail() 分流。
 	 */
-	transcribe(input: { audio: string; model?: string }): Promise<AiTranscribeResult> {
-		return request<AiTranscribeResult>('/api/ai/transcribe', {
-			method: 'POST',
-			body: JSON.stringify(input),
-		});
+	transcribe(input: { audio: string; model?: string }, signal?: AbortSignal): Promise<AiTranscribeResult> {
+		return request<AiTranscribeResult>(
+			'/api/ai/transcribe',
+			{
+				method: 'POST',
+				body: JSON.stringify(input),
+			},
+			signal,
+		);
 	},
 };
 
@@ -446,12 +452,13 @@ export const chatApi = {
 	 * 流开启后返回 Response 供调用方手工读 ReadableStream。
 	 * JSON 模式（AGENT_STREAM=off）：200 + application/json，也返回 Response 由调用方判 ct。
 	 */
-	async sendSSE(input: ChatSendInput): Promise<Response> {
+	async sendSSE(input: ChatSendInput, signal?: AbortSignal): Promise<Response> {
 		const res = await fetch('/api/chat/send', {
 			method: 'POST',
 			credentials: 'include',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify(input),
+			signal,
 		});
 		// 流开启前的错误：!ok → 按普通 JSON 错误处理
 		if (!res.ok) {

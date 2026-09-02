@@ -301,6 +301,7 @@ function formatTime(iso: string): string {
 						<button
 							class="chat-session-btn"
 							type="button"
+							:disabled="streaming"
 							@click="handleSelectSession(s.id)"
 						>
 							<span class="chat-session-title">{{ s.title || '新对话' }}</span>
@@ -310,6 +311,7 @@ function formatTime(iso: string): string {
 							class="icon-btn chat-session-del"
 							type="button"
 							aria-label="删除会话"
+							:disabled="streaming"
 							@click.stop="handleDeleteSession(s.id)"
 						>
 							🗑

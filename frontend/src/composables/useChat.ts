@@ -10,6 +10,7 @@ import {
 	type ChatJsonReply,
 	type SessionUsage,
 } from '@/api/client';
+import { createGeneration } from '@/composables/generation';
 
 /**
  * 陪伴面板数据源（模块级单例，与 useAiDrafts 同款）：
@@ -41,25 +42,22 @@ const error = ref('');
 /** 主动关怀留言（四期阶段6）：模块级单例，抽屉反复开关仍可见；登出/切换账号由 clear() 清零 */
 const care = ref<CarePayload | null>(null);
 
-/* ---------------- 代际守卫（复刻 useAiDrafts 模式） ---------------- */
+/* ---------------- 代际守卫（修复轮 C8：抽共享 generation.ts，语义与原本地实现逐字一致） ---------------- */
 
 /**
  * 代际号：clear()（账号切换/登出）推进代际；
  * SSE 流中每次写回前检查 isCurrent(gen)，失效则丢弃，杜绝跨账号残留。
  */
-let generation = 0;
+const { stamp, isCurrent, bump } = createGeneration();
 
-function stamp(): number {
-	return generation;
-}
+/** 在途 SSE 请求的取消句柄：clear()（账号切换/登出）时 abort，立刻止损不再读流 */
+let streamAbort: AbortController | null = null;
 
-function isCurrent(gen: number): boolean {
-	return gen === generation;
-}
-
-/** 账号切换/登出清零：推进代际使在途 SSE 返回后结果作废 */
+/** 账号切换/登出清零：中止在途请求 + 推进代际使晚到结果作废 */
 function clear(): void {
-	generation += 1;
+	streamAbort?.abort();
+	streamAbort = null;
+	bump();
 	sessions.value = [];
 	currentSessionId.value = null;
 	messages.value = [];
@@ -272,12 +270,19 @@ async function send(message: string, model?: string): Promise<void> {
 		},
 	];
 
+	// 每次发送新建独立 controller（旧流已被 :disabled 与 clear 语义排除，不会误伤合法请求）
+	const controller = new AbortController();
+	streamAbort = controller;
+
 	try {
-		const res = await chatApi.sendSSE({
-			sessionId: currentSessionId.value ?? undefined,
-			message,
-			model,
-		});
+		const res = await chatApi.sendSSE(
+			{
+				sessionId: currentSessionId.value ?? undefined,
+				message,
+				model,
+			},
+			controller.signal,
+		);
 
 		if (!isCurrent(gen)) {
 			streaming.value = false;

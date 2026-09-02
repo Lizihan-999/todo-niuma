@@ -17,6 +17,7 @@ import { useAuth } from '@/composables/useAuth';
 import { useProfile } from '@/composables/useProfile';
 import { useTags } from '@/composables/useTags';
 import { useTasks } from '@/composables/useTasks';
+import { useVoiceInput } from '@/composables/useVoiceInput';
 import { completionQuotes, pickRandom, welcomeQuotes } from '@/data/quotes';
 import { fireConfetti } from '@/utils/confetti';
 
@@ -71,6 +72,8 @@ const { profile, avatarUrl, fetchProfile, markAiKeyMissing, reset: resetProfile 
 const { clear: clearAiDrafts } = useAiDrafts();
 // 四期：陪聊单例清零，杜绝跨账号会话残留
 const { clear: clearChat, loadCare } = useChat();
+// 修复轮 C8（M6）：语音输入同为模块级单例，登出/切号时复位，杜绝跨账号转写残留
+const { resetVoice } = useVoiceInput();
 
 const completedFilter = ref<CompletedFilter>('all');
 const editing = ref<Task | null>(null);
@@ -117,7 +120,8 @@ function resetAllViews(): void {
 	showKb.value = false;
 	showChat.value = false;
 	clearChat();
-
+	// 修复轮 C8（M6）：语音单例复位——中止在途转写请求并作废其结果，上一账号的转写不得写给下一账号
+	resetVoice();
 }
 
 function buildFilter(): { tagId?: string; completed?: boolean } {
@@ -143,6 +147,8 @@ async function boot(): Promise<void> {
 		bootError.value = '标签间塌房了，稍后再试';
 	}
 	// 四期阶段6：首屏任务列表就绪后异步拉主动关怀（不 await、不阻塞首屏，失败已在 getCare 内静默）
+	// 修复轮 C8（接受风险，仅文档化，不改逻辑）：boot 无条件调 care，但服务端 24h 缓存已前置挡住付费路径——
+	// 距上次生成不足 24h 只命中缓存/返回 null，真实成本 = 1 次轻量查询，评审裁决为接受风险。
 	void loadCare();
 }
 

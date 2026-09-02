@@ -2147,6 +2147,18 @@ textarea.input {
 	font-size: 12px;
 }
 
+/* 修复轮 C8（H1）：军师思考中禁点会话切换/删除——根治"流式中手动切会话"的串台竞态 */
+.chat-session-btn:disabled,
+.chat-session-del:disabled {
+	opacity: 0.55;
+	cursor: not-allowed;
+}
+
+.chat-session-item:has(> .chat-session-btn:disabled):hover {
+	transform: none;
+	box-shadow: none;
+}
+
 /* 消息区 */
 .chat-main {
 	display: flex;
