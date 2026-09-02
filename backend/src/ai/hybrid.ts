@@ -11,6 +11,8 @@ import { embed } from './client.js';
 import { rerank } from './rerank.js';
 import { KbRepo } from '../kb-repo.js';
 import { MemoryRepo } from '../memory-repo.js';
+import { escapeLike } from '../sql-like.js';
+import { flagOff } from '../flags.js';
 
 type Row = Record<string, unknown>;
 
@@ -104,7 +106,7 @@ function keywordPatterns(query: string): string[] {
 		.split(/\s+/)
 		.filter((w) => w !== '');
 	const picked = (words.length > 0 ? words : [query.trim()]).slice(0, MAX_KEYWORDS);
-	return picked.map((w) => `%${w}%`);
+	return picked.map((w) => `%${escapeLike(w)}%`);
 }
 
 /** 把 UNION ALL 行按 leg 标记拆回 [向量腿, 关键词腿]，各自按 rnk 升序（RRF 的输入名次） */
@@ -130,7 +132,7 @@ async function queryKbLegs(
 ): Promise<HybridCandidate[][]> {
 	const rows = (await withRetry((sql) => {
 		// 嵌套片段由驱动递归合并参数（同 kb-repo createBatch 模式）；驱动不支持片段数组插值，故顺序两两组合
-		const wordConds = patterns.map((p) => sql`(title ILIKE ${p} OR content ILIKE ${p})`);
+		const wordConds = patterns.map((p) => sql`(title ILIKE ${p} ESCAPE '\\' OR content ILIKE ${p} ESCAPE '\\')`);
 		let cond = wordConds[0];
 		for (let i = 1; i < wordConds.length; i += 1) cond = sql`${cond} OR ${wordConds[i]}`;
 		if (vecLiteral === null) {
@@ -176,7 +178,7 @@ async function queryMemoryLegs(
 	vecLiteral: string | null,
 ): Promise<HybridCandidate[][]> {
 	const rows = (await withRetry((sql) => {
-		const wordConds = patterns.map((p) => sql`content ILIKE ${p}`);
+		const wordConds = patterns.map((p) => sql`content ILIKE ${p} ESCAPE '\\'`);
 		let cond = wordConds[0];
 		for (let i = 1; i < wordConds.length; i += 1) cond = sql`${cond} OR ${wordConds[i]}`;
 		if (vecLiteral === null) {
@@ -311,7 +313,7 @@ export async function hybridSearch(
 	if (query === '' || topK <= 0) return [];
 
 	// 降级链：AI_HYBRID=off → 纯向量 → 纯 ILIKE → []；否则 混合 → 纯向量 → 纯 ILIKE → []
-	const hybridOff = process.env.AI_HYBRID === 'off';
+	const hybridOff = flagOff('AI_HYBRID');
 	const steps: Array<() => Promise<HybridCandidate[]>> = hybridOff
 		? [
 				() => pureVectorCandidates(kind, deps.apiKey, deps.userId, query, topK),

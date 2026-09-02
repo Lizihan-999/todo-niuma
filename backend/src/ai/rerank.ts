@@ -6,6 +6,7 @@
  * 对外绝不抛错：任何失败（含 AI_RERANK=off 逃生门）返回 null，由调用方回退原序（静默降级文化）。
  */
 import type { AiError } from './client.js';
+import { flagOff } from '../flags.js';
 
 /** 重排调用超时 8 秒（比文本对话轻，短超时快失败；重试 1 次已覆盖瞬时抖动） */
 const RERANK_TIMEOUT_MS = 8_000;
@@ -135,7 +136,7 @@ export async function rerank(
 	query: string,
 	docs: string[],
 ): Promise<number[] | null> {
-	if (process.env.AI_RERANK === 'off') return null;
+	if (flagOff('AI_RERANK')) return null;
 	if (docs.length === 0 || query.trim() === '') return null;
 	try {
 		const results = await callRerank(apiKey, query, docs);

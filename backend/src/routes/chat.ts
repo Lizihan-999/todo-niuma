@@ -30,6 +30,8 @@ import { getDatabaseUrl, withRetry } from '../db.js';
 import { readBody } from '../http.js';
 import { KbRepo } from '../kb-repo.js';
 import type { TodoRepo } from '../repo.js';
+import { todayBeijing } from '../beijing.js';
+import { flagOff } from '../flags.js';
 import { resolveUserKey } from './ai.js';
 
 /** 单条用户消息长度上限（字符），超限 400 */
@@ -282,7 +284,7 @@ export function createChatRouter(repo: TodoRepo): Router {
 			};
 
 			// AGENT_STREAM=off 逃生门：整段 JSON
-			if (process.env.AGENT_STREAM === 'off') {
+			if (flagOff('AGENT_STREAM')) {
 				const result = await runAgent(runDeps);
 				await persistOutcome(chatRepo, session.id, result);
 				await maybeSummarize(
@@ -421,7 +423,7 @@ export function createChatRouter(repo: TodoRepo): Router {
 			if (!res.headersSent) res.status(200).json({ care: null });
 		};
 		// AI_CARE=off 逃生门（与 AI_AGENT/AI_HYBRID/AI_RERANK/AI_RAG 同款读法）
-		if (process.env.AI_CARE === 'off') return silent();
+		if (flagOff('AI_CARE')) return silent();
 		// 无云库连接串：本地 JsonRepo 无 users 表可查，静默降级（主动关怀是被动增益，绝不弹 503）
 		if (!getDatabaseUrl()) return silent();
 		const userId = requestUserId(req);
@@ -439,7 +441,7 @@ export function createChatRouter(repo: TodoRepo): Router {
 
 			// 确定性统计（全部按当前 userId 隔离）：沿用仓库既有 due_date 文本比较约定（TEXT 列 'YYYY-MM-DD'）
 			const tasks = await repo.listTasks(userId);
-			const today = new Date().toISOString().slice(0, 10);
+			const today = todayBeijing();
 			const weekAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
 			const stats: CareStats = { overdue: 0, today: 0, doneWeek: 0 };
 			for (const t of tasks) {

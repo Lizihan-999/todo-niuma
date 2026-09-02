@@ -1,6 +1,7 @@
 import { hybridSearch } from './hybrid.js';
 import { getDatabaseUrl } from '../db.js';
 import type { KbRepo } from '../kb-repo.js';
+import { flagOff } from '../flags.js';
 
 /** 三期 RAG：主人知识库上下文注入。任何失败静默降级为空串，绝不阻断主功能。 */
 /** 四期阶段 2：检索内核切混合管线（向量+关键词 → RRF → 重排），对外签名与输出字符串格式逐字节不变。 */
@@ -25,7 +26,7 @@ export async function fetchRelevantContext(
 	userId: string,
 	query: string,
 ): Promise<string> {
-	if (process.env.AI_RAG === 'off') return '';
+	if (flagOff('AI_RAG')) return '';
 	if (!getDatabaseUrl()) return '';
 	const q = query.trim();
 	if (q === '') return '';

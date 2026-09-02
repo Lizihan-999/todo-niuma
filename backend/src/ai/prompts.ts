@@ -1,4 +1,5 @@
 import type { Priority } from '@todo/shared';
+import { beijingNowParts } from '../beijing.js';
 
 /** 军师人设：嘴上全是梗，干活一丝不苟 */
 const STRATEGIST_PERSONA = [
@@ -34,13 +35,10 @@ const READ_TEXT_CONTRACT = [
  */
 function todayContext(): string {
 	const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
-	const DAY = 24 * 3600 * 1000;
-	const nowUtcMs = Date.now();
-	const beijing = new Date(nowUtcMs + 8 * 3600 * 1000);
-	const today = beijing.toISOString().slice(0, 10);
-	const tomorrow = new Date(nowUtcMs + 8 * 3600 * 1000 + DAY).toISOString().slice(0, 10);
+	// C4：北京时间日期计算收口到 beijing.ts 单一真相源（不再各自 new Date 复制逻辑）
+	const { today, tomorrow, weekdayIndex } = beijingNowParts();
 	return (
-		`今天是 ${today} 星期${WEEKDAYS[beijing.getUTCDay()]}（北京时间，UTC+8），` +
+		`今天是 ${today} 星期${WEEKDAYS[weekdayIndex]}（北京时间，UTC+8），` +
 		`明天是 ${tomorrow}。所有相对日期一律以北京时间的"今天"为基准换算：明天=今天+1 天。`
 	);
 }

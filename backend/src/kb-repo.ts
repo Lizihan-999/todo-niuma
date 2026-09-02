@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { KbItem, KbSource } from '@todo/shared';
 import { withRetry } from './db.js';
+import { escapeLike } from './sql-like.js';
 
 /** 三期个人知识库仓储：独立于 TodoRepo，直连 Neon（tagged template，参数安全）。 */
 
@@ -73,12 +74,12 @@ export class KbRepo {
 	async list(userId: string, opts?: { q?: string }): Promise<KbItem[]> {
 		const q = opts?.q?.trim();
 		if (q) {
-			const pattern = `%${q}%`;
+			const pattern = `%${escapeLike(q)}%`;
 			const rows = (await withRetry(
 				(sql) => sql`
 				SELECT id, title, content, source, source_ref, created_at
 				FROM kb_items
-				WHERE user_id = ${userId} AND (title ILIKE ${pattern} OR content ILIKE ${pattern})
+				WHERE user_id = ${userId} AND (title ILIKE ${pattern} ESCAPE '\\' OR content ILIKE ${pattern} ESCAPE '\\')
 				ORDER BY created_at DESC`,
 			)) as Row[];
 			return rows.map(toItem);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { withRetry } from './db.js';
+import { escapeLike } from './sql-like.js';
 
 /** 四期陪伴型 Agent 用户记忆仓储：复刻 KbRepo 模式（$N::vector 参数化、RETURNING 自检、用户隔离）。 */
 
@@ -136,13 +137,14 @@ export class MemoryRepo {
 
 	/** ILIKE 关键词兜底检索（整串 %q%，与 KbRepo.list 同款） */
 	async keywordList(userId: string, q: string): Promise<UserMemory[]> {
-		const pattern = `%${q.trim()}%`;
+		const pattern = `%${escapeLike(q.trim())}%`;
 		const rows = (await withRetry(
 			(sql) => sql`
 			SELECT id, kind, content, confidence, created_at
 			FROM user_memories
-			WHERE user_id = ${userId} AND content ILIKE ${pattern}
-			ORDER BY created_at DESC`,
+			WHERE user_id = ${userId} AND content ILIKE ${pattern} ESCAPE '\\'
+			ORDER BY created_at DESC
+			LIMIT 50`,
 		)) as Row[];
 		return rows.map(toMemory);
 	}

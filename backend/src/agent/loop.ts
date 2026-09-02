@@ -17,6 +17,7 @@ import {
 	type UsageInfo,
 } from '../ai/client.js';
 import { MemoryRepo } from '../memory-repo.js';
+import { flagOff } from '../flags.js';
 import type { TodoRepo } from '../repo.js';
 import {
 	AGENT_TOOLS,
@@ -101,7 +102,7 @@ export async function runAgent(deps: AgentRunDeps): Promise<AgentResult> {
 	const callOptsBase = { ...(deps.model ? { model: deps.model } : {}) };
 
 	// AI_AGENT=off 逃生门：单轮无工具陪聊
-	if (process.env.AI_AGENT === 'off') {
+	if (flagOff('AI_AGENT')) {
 		let reply: string;
 		if (deps.onDelta) {
 			const outcome = await chatStream(deps.apiKey, deps.messages, callOptsBase, deps.onDelta);

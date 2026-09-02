@@ -17,6 +17,7 @@
  * 因此本模块按 callChat 的语义向上抛 AiError，由路由的 next(err) 交给统一错误中间件。
  */
 import type { AiError } from './client.js';
+import { flagOff } from '../flags.js';
 
 /** 转写超时 15 秒：≤60s 音频的识别通常 1~3s 回，15s 足够兜住排队抖动，再长就该快失败 */
 const ASR_TIMEOUT_MS = 15_000;
@@ -225,7 +226,7 @@ export async function transcribe(
 	base64Wav: string,
 	opts: TranscribeOptions = {},
 ): Promise<TranscribeResult> {
-	if (process.env.AI_ASR === 'off') {
+	if (flagOff('AI_ASR')) {
 		const err: AiError = new Error('语音输入今天歇工（AI_ASR=off），先手打吧 ⌨️');
 		err.status = 503;
 		throw err;

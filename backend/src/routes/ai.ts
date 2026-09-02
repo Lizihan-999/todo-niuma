@@ -16,6 +16,8 @@ import { buildParseImagePrompt, buildParseTextPrompt, buildRankPrompt } from '..
 import { readBody } from '../http.js';
 import { KbRepo } from '../kb-repo.js';
 import type { TodoRepo } from '../repo.js';
+import { todayBeijing } from '../beijing.js';
+import { flagOff } from '../flags.js';
 
 /** 文本拆解输入上限（字符数），超限 400 */
 const PARSE_TEXT_MAX_LENGTH = 2000;
@@ -206,7 +208,7 @@ export function createAiRouter(repo: TodoRepo): Router {
 				return;
 			}
 
-			const today = new Date().toISOString().slice(0, 10);
+			const today = todayBeijing();
 			const candidates = pickRankCandidates(openTasks, today);
 			const truncated = candidates.length < openTasks.length;
 
@@ -253,7 +255,7 @@ export function createAiRouter(repo: TodoRepo): Router {
 	// 故本端点无需改动 app.ts 的全局/路由级限制（最小侵入），且不超过 Vercel 4.5MB。
 	router.post('/transcribe', async (req: Request, res: Response, next) => {
 		// AI_ASR=off 逃生门（与 AI_RAG/AI_HYBRID/AI_RERANK/AI_CARE 同款读法）：503 静默降级
-		if (process.env.AI_ASR === 'off') {
+		if (flagOff('AI_ASR')) {
 			res.status(503).json({ error: '语音输入今天歇工（AI_ASR=off），先手打吧 ⌨️' });
 			return;
 		}
