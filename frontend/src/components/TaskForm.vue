@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 
-import type { Priority, Tag, Task, TaskCreateInput } from '@todo/shared';
+import type { Priority, Recurrence, Tag, Task, TaskCreateInput } from '@todo/shared';
 
 import { tagColorOf } from '@/utils/tagColor';
 
@@ -22,6 +22,7 @@ const description = ref(props.initial?.description ?? '');
 const priority = ref<Priority>(props.initial?.priority ?? 'medium');
 const dueDate = ref(props.initial?.dueDate ?? '');
 const tagIds = ref<string[]>(props.initial?.tagIds ?? []);
+const recurrence = ref<Recurrence>(props.initial?.recurrence ?? 'once');
 const titleError = ref('');
 
 const priorities: { value: Priority; label: string }[] = [
@@ -49,6 +50,7 @@ function handleSubmit(): void {
 		priority: priority.value,
 		dueDate: dueDate.value || undefined,
 		tagIds: tagIds.value,
+		recurrence: recurrence.value,
 	});
 	// 新建模式下清空表单，继续领下一个活
 	if (!props.initial) {
@@ -57,6 +59,7 @@ function handleSubmit(): void {
 		priority.value = 'medium';
 		dueDate.value = '';
 		tagIds.value = [];
+		recurrence.value = 'once';
 	}
 }
 </script>
@@ -114,6 +117,31 @@ function handleSubmit(): void {
 				<label for="task-due">截止日期</label>
 				<input id="task-due" v-model="dueDate" class="input" type="date" />
 			</div>
+		</div>
+
+		<div class="field">
+			<label>重复</label>
+			<div class="seg" role="group" aria-label="重复类型">
+				<button
+					class="btn btn--mini"
+					:class="{ active: recurrence === 'once' }"
+					type="button"
+					:disabled="!!initial"
+					@click="recurrence = 'once'"
+				>
+					一次性
+				</button>
+				<button
+					class="btn btn--mini"
+					:class="{ active: recurrence === 'daily' }"
+					type="button"
+					:disabled="!!initial"
+					@click="recurrence = 'daily'"
+				>
+					每日
+				</button>
+			</div>
+			<p v-if="initial" class="muted" style="margin:4px 0 0;font-size:12px;opacity:0.7">创建后不可更改</p>
 		</div>
 
 		<div class="field">

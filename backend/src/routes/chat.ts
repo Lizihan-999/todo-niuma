@@ -514,18 +514,29 @@ export function createChatRouter(repo: TodoRepo): Router {
 			}
 
 			// 确定性统计（全部按当前 userId 隔离）：沿用仓库既有 due_date 文本比较约定（TEXT 列 'YYYY-MM-DD'）
+			// 五期口径说明：
+			// - overdue/today 只统计有 dueDate 的未完成任务；每日任务通常无 dueDate，
+			//   会被 `t.dueDate !== undefined` 天然跳过、不进 overdue/today 统计——符合预期。
+			// - doneWeek 改用 repo.countRecentCompletions（UNION 查询）：每日任务查 task_completions
+			//   真实完成记录 + 一次性任务保留近似支路（completed=true 且 updated_at 落近 7 日窗口）。
+			//   原近似（仅看 completed 粘性 true + updated_at）对每日任务会系统性少计——
+			//   昨天打过卡今天没打时 completed 已派生为 false，关怀文案会错报「近 7 日完成 0 项」。
 			const tasks = await repo.listTasks(userId);
 			const today = todayBeijing();
-			const weekAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
 			const stats: CareStats = { overdue: 0, today: 0, doneWeek: 0 };
 			for (const t of tasks) {
 				if (!t.completed && t.dueDate !== undefined) {
 					if (t.dueDate < today) stats.overdue += 1;
 					else if (t.dueDate === today) stats.today += 1;
 				}
-				// 无 completed_at 列：以 completed=true 且 updated_at 落在近 7 日窗口近似「近 7 日完成」
-				if (t.completed && new Date(t.updatedAt).getTime() >= weekAgoMs) stats.doneWeek += 1;
 			}
+			// doneWeek：下沉到 repo 层的 UNION 聚合查询（1 次额外往返，在 24h 缓存门的慢路径上不可感知）
+			// 窗口口径（评审修复轮 M5）：repo 侧每日支路是**闭区间** `tc.day >= sinceDay`，故回退 6 天取 today-6，
+			// 含今天恰好 7 个北京日（today-6 .. today）；原回退 7 天会覆盖 8 个北京日，与文案「近 7 日」不符。
+			// 北京时间恒为 UTC+8 无夏令时，Date.now() - 6*24h 再归一即精确的 today-6，不引入新的 off-by-one。
+			// 一次性支路的 `updated_at >= now() - interval '7 days'` 近似按评审结论保持不动。
+			const weekStartDay = todayBeijing(Date.now() - 6 * 24 * 60 * 60 * 1000);
+			stats.doneWeek = await repo.countRecentCompletions(userId, weekStartDay);
 
 			// 钥匙：无钥匙/失效会抛既有 AiError（402/400）→ 被本 catch 收敛为静默 null，绝不外泄错误语义
 			const apiKey = await resolveUserKey(repo, userId);

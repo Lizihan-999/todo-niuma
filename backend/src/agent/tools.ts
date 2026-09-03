@@ -5,7 +5,7 @@
  * { ok: true, summary, ...数据 } 或 { ok: false, error }（非法参数让模型照错误信息修正重试）。
  */
 import { createHash, randomUUID } from 'node:crypto';
-import type { Priority, Task } from '@todo/shared';
+import type { Priority, Recurrence, Task } from '@todo/shared';
 import type { ChatToolDef } from '../ai/client.js';
 import { embed } from '../ai/client.js';
 import { hybridSearch } from '../ai/hybrid.js';
@@ -15,6 +15,7 @@ import {
 	checkDescription,
 	checkDueDate,
 	checkPriority,
+	checkRecurrence,
 	checkTitle,
 	combineErrors,
 } from '../validate.js';
@@ -63,7 +64,7 @@ function sha256Hex(text: string): string {
 
 const listTasksTool: AgentTool = {
 	name: 'list_tasks',
-	description: '列出主人待办清单里的任务。可选按完成状态过滤。',
+	description: '列出主人待办清单里的任务。可选按完成状态过滤。completed 对每日任务（recurrence=daily）表示今日是否已打勾，次日自动重置为 false。',
 	parameters: {
 		type: 'object',
 		properties: {
@@ -85,8 +86,10 @@ const listTasksTool: AgentTool = {
 				title: t.title,
 				completed: t.completed,
 				priority: t.priority,
+				recurrence: t.recurrence,
 			};
 			if (t.dueDate !== undefined) item.dueDate = t.dueDate;
+			if (t.recurrence === 'daily' && t.streak !== undefined) item.streak = t.streak;
 			if (t.description !== undefined) {
 				item.description =
 					t.description.length > TASK_DESC_MAX_CHARS
@@ -102,7 +105,7 @@ const listTasksTool: AgentTool = {
 const createTaskTool: AgentTool = {
 	name: 'create_task',
 	description:
-		"给主人新建一条待办任务。title 必填；priority 取 'low'|'medium'|'high'（默认 medium）；due_date 格式 YYYY-MM-DD。",
+		"给主人新建一条待办任务。title 必填；priority 取 'low'|'medium'|'high'（默认 medium）；due_date 格式 YYYY-MM-DD；recurrence 取 'once'|'daily'（默认 once，daily 表示每日重复打卡型任务）。",
 	parameters: {
 		type: 'object',
 		properties: {
@@ -114,6 +117,11 @@ const createTaskTool: AgentTool = {
 				description: '优先级，默认 medium',
 			},
 			due_date: { type: 'string', description: '截止日期，格式 YYYY-MM-DD' },
+			recurrence: {
+				type: 'string',
+				enum: ['once', 'daily'],
+				description: '重复类型，默认 once（一次性）；daily 表示每日打卡型任务',
+			},
 		},
 		required: ['title'],
 		additionalProperties: false,
@@ -125,6 +133,7 @@ const createTaskTool: AgentTool = {
 			args.description !== undefined ? checkDescription(args.description) : null,
 			args.priority !== undefined ? checkPriority(args.priority) : null,
 			args.due_date !== undefined ? checkDueDate(args.due_date) : null,
+			args.recurrence !== undefined ? checkRecurrence(args.recurrence) : null,
 		]);
 		if (error) return { ok: false, error: `参数不合法：${error}` };
 
@@ -137,6 +146,7 @@ const createTaskTool: AgentTool = {
 			tagIds: [],
 			createdAt: now,
 			updatedAt: now,
+			recurrence: (args.recurrence as Recurrence | undefined) ?? 'once',
 		};
 		if (typeof args.description === 'string') task.description = args.description;
 		if (typeof args.due_date === 'string') task.dueDate = args.due_date;
@@ -146,6 +156,7 @@ const createTaskTool: AgentTool = {
 			id: task.id,
 			title: task.title,
 			priority: task.priority,
+			recurrence: task.recurrence,
 		};
 		if (task.dueDate !== undefined) created.dueDate = task.dueDate;
 		return { ok: true, task: created, summary: `已建任务「${task.title}」` };

@@ -86,13 +86,18 @@ function extractReply(raw: string): string {
 	return typeof obj?.reply === 'string' ? obj.reply : '';
 }
 
-/** >60 条时按（逾期 → 优先级 → 截止日）启发式截取前 60 */
+/** >60 条时按（逾期 → 每日加权 → 优先级 → 截止日）启发式截取前 60 */
 function pickRankCandidates(tasks: Task[], today: string): Task[] {
 	if (tasks.length <= RANK_MAX_TASKS) return tasks;
 	const sorted = [...tasks].sort((a, b) => {
 		const overdueA = a.dueDate !== undefined && a.dueDate < today ? 1 : 0;
 		const overdueB = b.dueDate !== undefined && b.dueDate < today ? 1 : 0;
 		if (overdueA !== overdueB) return overdueB - overdueA;
+		// 五期：每日任务加权——每日任务通常无 dueDate，被 '9999-12-31' 沉底且 overdue 恒 0，
+		// 开放任务 >60 时必被截掉，军师会系统性忽略用户的每日习惯。在逾期之后、优先级之前插入一档。
+		const dailyA = a.recurrence === 'daily' ? 1 : 0;
+		const dailyB = b.recurrence === 'daily' ? 1 : 0;
+		if (dailyA !== dailyB) return dailyB - dailyA;
 		if (PRIORITY_RANK[a.priority] !== PRIORITY_RANK[b.priority]) {
 			return PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority];
 		}

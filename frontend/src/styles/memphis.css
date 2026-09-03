@@ -263,6 +263,21 @@ body {
 	color: var(--yellow);
 }
 
+/* 五期（评审修复轮 M6）：编辑态「重复」分段控件禁用——recurrence 创建后不可改（TaskForm 的 :disabled="!!initial"）。
+   视觉降级 + 动效复位：hover/active 不再上浮下沉。复位阴影取 3px 3px（.seg 内按钮均为 .btn--mini，
+   其静止阴影即 3px 3px；.btn 基类为 4px 4px，但 .seg 内无非 mini 按钮）。
+   选择器带 .seg 前缀且只在 :disabled 下生效，不影响非禁用 .btn 的既有 hover/active 动效。 */
+.seg .btn:disabled {
+	opacity: 0.55;
+	cursor: not-allowed;
+}
+
+.seg .btn:disabled:hover,
+.seg .btn:disabled:active {
+	transform: none;
+	box-shadow: 3px 3px 0 var(--ink);
+}
+
 .btn--yellow {
 	background: var(--yellow);
 }
@@ -411,6 +426,12 @@ textarea.input {
 
 .badge.p-low {
 	background: var(--green);
+}
+
+.badge-daily {
+	background: var(--blue);
+	color: #fff;
+	border-style: dashed;
 }
 
 .chip {

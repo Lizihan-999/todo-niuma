@@ -13,12 +13,22 @@ CREATE TABLE IF NOT EXISTS tasks (
   title TEXT NOT NULL, description TEXT,
   completed BOOLEAN NOT NULL DEFAULT false,
   priority TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('low','medium','high')),
+  recurrence TEXT NOT NULL DEFAULT 'once' CHECK (recurrence IN ('once','daily')),
   due_date TEXT,
   tag_ids UUID[] NOT NULL DEFAULT '{}',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_user ON tasks(user_id);
 CREATE INDEX IF NOT EXISTS idx_tags_user  ON tags(user_id);
+-- 五期：每日待办完成历史（一行 = 某任务在某个北京时间日打过一次勾；doneToday 与 streak 全部由此表派生，tasks.completed 对每日任务恒 false、永不写入）
+CREATE TABLE IF NOT EXISTS task_completions (
+  task_id UUID NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (task_id, day)
+);
+CREATE INDEX IF NOT EXISTS idx_task_completions_user_day ON task_completions(user_id, day DESC, task_id);
 -- 三期：个人知识库（一条目=一个向量；长文档入库前切块为多条普通条目）
 CREATE TABLE IF NOT EXISTS kb_items (
   id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,

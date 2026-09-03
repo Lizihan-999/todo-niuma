@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
-import type { Priority, SortOrder, Task, TaskCreateInput, TaskSortKey } from '@todo/shared';
+import type { Priority, Recurrence, SortOrder, Task, TaskCreateInput, TaskSortKey } from '@todo/shared';
 import { readBody } from '../http.js';
 import type { TaskUpdateFields, TodoRepo } from '../repo.js';
 import {
 	checkDescription,
 	checkDueDate,
 	checkPriority,
+	checkRecurrence,
 	checkTagIds,
 	checkTitle,
 	combineErrors,
@@ -14,6 +15,15 @@ import {
 
 const PRIORITY_RANK: Record<Priority, number> = { low: 1, medium: 2, high: 3 };
 const SORT_KEYS: readonly TaskSortKey[] = ['dueDate', 'priority', 'createdAt'];
+
+/**
+ * UUID 形态守卫（评审修复轮 M1）。
+ * 五期删掉 404 全量预检后，非 UUID 的 :id 会直进 SQL 报 22P02（invalid_text_representation），
+ * 而 db.ts 的 isRetryable 只排除 23xxx → withRetry 白重试 3 次 → 抛出 → 500 且泄露 PG 原始报错文本。
+ * 故在 handler 取到 id 后立即拦为既有 404 文案：不进 SQL、0 额外往返、不触发重试。
+ * 与 routes/chat.ts 的 isSessionId 同款做法（正则逐字一致）。
+ */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** 批量入库上限（AI 拆解一次最多落 20 条） */
 const BATCH_MAX = 20;
@@ -55,6 +65,8 @@ export function createTasksRouter(repo: TodoRepo): Router {
 	const router = Router();
 
 	// GET /api/tasks?tagId=&completed=true|false&sortBy=&order=
+	// 五期无需改动：completed 过滤作用在 toTask 派生输出上，
+	// ?completed=false 自动是「今天还没打的每日任务」，?completed=true 自动是「今天已打」。
 	router.get('/', async (req: Request, res: Response) => {
 		const userId = requestUserId(req);
 		const { tagId, completed, sortBy, order } = req.query;
@@ -88,6 +100,7 @@ export function createTasksRouter(repo: TodoRepo): Router {
 			body.priority !== undefined ? checkPriority(body.priority) : null,
 			body.dueDate !== undefined ? checkDueDate(body.dueDate) : null,
 			body.tagIds !== undefined ? checkTagIds(body.tagIds, await repo.listTags(userId)) : null,
+			body.recurrence !== undefined ? checkRecurrence(body.recurrence) : null,
 		]);
 		if (error) {
 			res.status(400).json({ error });
@@ -103,6 +116,7 @@ export function createTasksRouter(repo: TodoRepo): Router {
 			tagIds: [...((body.tagIds as string[] | undefined) ?? [])],
 			createdAt: now,
 			updatedAt: now,
+			recurrence: (body.recurrence as Recurrence | undefined) ?? 'once',
 		};
 		if (body.description !== undefined) task.description = body.description as string;
 		if (body.dueDate !== undefined) task.dueDate = body.dueDate as string;
@@ -144,6 +158,7 @@ export function createTasksRouter(repo: TodoRepo): Router {
 				item.priority !== undefined ? checkPriority(item.priority) : null,
 				item.dueDate !== undefined ? checkDueDate(item.dueDate) : null,
 				item.tagIds !== undefined ? checkTagIds(item.tagIds, tags) : null,
+				item.recurrence !== undefined ? checkRecurrence(item.recurrence) : null,
 			]);
 			if (error) errors.push(`第 ${index + 1} 条：${error}`);
 		});
@@ -162,6 +177,7 @@ export function createTasksRouter(repo: TodoRepo): Router {
 				tagIds: [...(item.tagIds ?? [])],
 				createdAt: now,
 				updatedAt: now,
+				recurrence: item.recurrence ?? 'once',
 			};
 			if (item.description !== undefined) task.description = item.description;
 			if (item.dueDate !== undefined) task.dueDate = item.dueDate;
@@ -172,12 +188,20 @@ export function createTasksRouter(repo: TodoRepo): Router {
 		res.status(201).json(created);
 	});
 
-	// PATCH /api/tasks/:id —— 部分更新，description / dueDate 传 null 时清除
+	/**
+	 * PATCH /api/tasks/:id —— 部分更新，description / dueDate 传 null 时清除。
+	 *
+	 * 五期关键改动：
+	 * - 删除 listTasks 全量扫 404 预检（3→1 往返的关键一步），改由操作结果判 404
+	 * - 若目标是每日任务且 payload 含 completed，改走 repo.setDailyCompletion（倒灌陷阱第一道防线），
+	 *   绝不进 repo.updateTask 直写 completed 列
+	 * - 响应 res.json(updated) 回带派生的 completed/doneToday/streak（前端零额外请求刷新 streak 的唯一来源）
+	 */
 	router.patch('/:id', async (req: Request, res: Response) => {
 		const userId = requestUserId(req);
 		const id = routeId(req);
-		const task = (await repo.listTasks(userId)).find((t) => t.id === id);
-		if (!task) {
+		// UUID 形态守卫（M1）：非法 id 立即 404，不进 SQL、0 额外往返、不触发 withRetry 白重试
+		if (!UUID_RE.test(id)) {
 			res.status(404).json({ error: `task not found: ${id}` });
 			return;
 		}
@@ -212,7 +236,36 @@ export function createTasksRouter(repo: TodoRepo): Router {
 		}
 		if ('tagIds' in body) fields.tagIds = [...(body.tagIds as string[])];
 
-		const updated = await repo.updateTask(userId, task.id, fields);
+		// 五期：若 payload 含 completed，先尝试 setDailyCompletion（内部判断是否每日任务）
+		// 这是倒灌陷阱第一道防线：每日任务绝不把客户端 completed 直送 updateTask 写列
+		let dailyResult: Awaited<ReturnType<TodoRepo['setDailyCompletion']>> | null = null;
+		if ('completed' in body) {
+			dailyResult = await repo.setDailyCompletion(userId, id, body.completed as boolean);
+			if (dailyResult.status === 'not_found') {
+				res.status(404).json({ error: `task not found: ${id}` });
+				return;
+			}
+			if (dailyResult.status === 'ok') {
+				// 每日任务打卡成功；检查是否还有其他字段需要更新
+				const { completed: _c, ...otherFields } = fields;
+				const hasOtherFields = Object.keys(otherFields).length > 0;
+				if (hasOtherFields) {
+					// 还有其他字段：走 updateTask（其防御性纵深会自动忽略 completed）
+					const updated = await repo.updateTask(userId, id, otherFields);
+					if (!updated) {
+						res.status(404).json({ error: `task not found: ${id}` });
+						return;
+					}
+					res.json(updated);
+				} else {
+					res.json(dailyResult.task);
+				}
+				return;
+			}
+			// status === 'not_daily'：非每日任务，fall through 到 updateTask
+		}
+
+		const updated = await repo.updateTask(userId, id, fields);
 		if (!updated) {
 			res.status(404).json({ error: `task not found: ${id}` });
 			return;
@@ -220,17 +273,20 @@ export function createTasksRouter(repo: TodoRepo): Router {
 		res.json(updated);
 	});
 
-	// DELETE /api/tasks/:id —— 不存在返 404
+	// DELETE /api/tasks/:id —— 五期改用 repo.deleteTask 的 RETURNING 结果判 404（2→1 往返）
 	router.delete('/:id', async (req: Request, res: Response) => {
 		const userId = requestUserId(req);
 		const id = routeId(req);
-		const exists = (await repo.listTasks(userId)).some((t) => t.id === id);
-		if (!exists) {
+		// UUID 形态守卫（M1）：同 PATCH——非法 id 立即 404，不进 SQL、不触发 withRetry 白重试
+		if (!UUID_RE.test(id)) {
 			res.status(404).json({ error: `task not found: ${id}` });
 			return;
 		}
-
-		await repo.deleteTask(userId, id);
+		const deleted = await repo.deleteTask(userId, id);
+		if (!deleted) {
+			res.status(404).json({ error: `task not found: ${id}` });
+			return;
+		}
 		res.status(204).end();
 	});
 

@@ -1,4 +1,7 @@
 export type Priority = 'low' | 'medium' | 'high';
+// 五期：重复语义。仅两类——'once'（一次性，当前默认行为）与 'daily'（每日待办）。
+// 创建后不可编辑（改了会让完成历史失去意义），故 TaskUpdateInput 不含该字段。
+export type Recurrence = 'once' | 'daily';
 export interface Task {
 	id: string;
 	title: string;
@@ -9,6 +12,12 @@ export interface Task {
 	tagIds: string[];
 	createdAt: string; // ISO
 	updatedAt: string;
+	// 五期：重复类型，始终存在（DB 列 NOT NULL DEFAULT 'once'）。
+	recurrence: Recurrence;
+	// 五期：以下两个派生字段仅当 recurrence === 'daily' 时出现；一次性任务的响应体逐字节不含这两个键。
+	// completed 对每日任务是纯派生只读量：DB 的 completed 列对每日任务恒 false、永不写入，真相只在 task_completions 表。
+	doneToday?: boolean; // 今日（北京时间）是否已打勾
+	streak?: number; // 连续打卡天数
 }
 export interface Tag {
 	id: string;
@@ -22,6 +31,7 @@ export interface TaskCreateInput {
 	priority?: Priority;
 	dueDate?: string;
 	tagIds?: string[];
+	recurrence?: Recurrence; // 五期：创建时可指定重复类型，缺省为 'once'
 }
 export interface TaskUpdateInput {
 	title?: string;

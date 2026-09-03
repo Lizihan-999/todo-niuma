@@ -42,9 +42,9 @@ const sql = neon(url);
 const ddl = fs.readFileSync(path.join(__dirname, '..', 'schema.sql'), 'utf8');
 const tableCount = (ddl.match(/CREATE TABLE IF NOT EXISTS/g) ?? []).length;
 const indexCount = (ddl.match(/CREATE INDEX IF NOT EXISTS/g) ?? []).length;
-if (tableCount !== 7 || indexCount !== 6) {
+if (tableCount !== 8 || indexCount !== 7) {
 	console.error(
-		`[init-schema] schema.sql 结构变更（期望 7 表 + 6 索引，实际 ${tableCount} 表 + ${indexCount} 索引），请同步更新本脚本`,
+		`[init-schema] schema.sql 结构变更（期望 8 表 + 7 索引，实际 ${tableCount} 表 + ${indexCount} 索引），请同步更新本脚本`,
 	);
 	process.exit(1);
 }
@@ -62,31 +62,32 @@ await sql`CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   display_name TEXT, motto TEXT, avatar TEXT, dashscope_key_enc TEXT
 )`;
-console.log('[init-schema] (1/5) CREATE TABLE users ... OK');
+console.log('[init-schema] (1) CREATE TABLE users ... OK');
 
 await sql`CREATE TABLE IF NOT EXISTS tags (
   id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL, color TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (user_id, name)
 )`;
-console.log('[init-schema] (2/5) CREATE TABLE tags ... OK');
+console.log('[init-schema] (2) CREATE TABLE tags ... OK');
 
 await sql`CREATE TABLE IF NOT EXISTS tasks (
   id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   title TEXT NOT NULL, description TEXT,
   completed BOOLEAN NOT NULL DEFAULT false,
   priority TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('low','medium','high')),
+  recurrence TEXT NOT NULL DEFAULT 'once' CHECK (recurrence IN ('once','daily')),
   due_date TEXT,
   tag_ids UUID[] NOT NULL DEFAULT '{}',
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 )`;
-console.log('[init-schema] (3/5) CREATE TABLE tasks ... OK');
+console.log('[init-schema] (3) CREATE TABLE tasks ... OK');
 
 await sql`CREATE INDEX IF NOT EXISTS idx_tasks_user ON tasks(user_id)`;
-console.log('[init-schema] (4/5) CREATE INDEX idx_tasks_user ... OK');
+console.log('[init-schema] (4) CREATE INDEX idx_tasks_user ... OK');
 
 await sql`CREATE INDEX IF NOT EXISTS idx_tags_user  ON tags(user_id)`;
-console.log('[init-schema] (5/5) CREATE INDEX idx_tags_user ... OK');
+console.log('[init-schema] (5) CREATE INDEX idx_tags_user ... OK');
 
 // 执行后自检：全部业务表必须真实存在（防御执行路径静默失败；三期 kb_items / 四期三表在下方各段建好后再逐一自检）
 const tables = (await sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`) as Array<{
@@ -246,7 +247,28 @@ console.log('[init-schema] (extra) CREATE INDEX idx_user_memories_user ... OK');
 // users 表补列：最近被关怀时间（存量表幂等补列，与二期补列段同款做法）。
 await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_care_at TIMESTAMPTZ`;
 
-// 四期自检：7 表 / 新表关键列 / 6 索引 / 记忆向量维度 / users.last_care_at 必须真实存在，任一失败 exit(1)
+// 五期阶段 1：每日待办——tasks 加 recurrence 列 + 新建 task_completions 完成历史表。
+// 逐条写死为独立模板调用（防 prepared-statement 缓存；严禁 sql.unsafe()，该环境 DDL 静默不落库），与 schema.sql 一一对应。
+// ⚠️ 上方 core 段的 CREATE TABLE IF NOT EXISTS tasks 对已存在的表是 no-op：只改 DDL 文本不会给存量库补列，
+//    故必须用 ADD COLUMN IF NOT EXISTS 内联匿名 CHECK 幂等补列（决策 4：PG 对列级 CHECK 默认自动命名即
+//    tasks_recurrence_check；显式具名会逼走非幂等的 ALTER ADD CONSTRAINT → 42710 → 被 db.ts 的 withRetry
+//    白重试 3 次后抛出 → init-schema 失败，直接违背「可重复执行」承诺）。
+await sql`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS recurrence TEXT NOT NULL DEFAULT 'once' CHECK (recurrence IN ('once','daily'))`;
+console.log('[init-schema] (extra) ALTER TABLE tasks ADD COLUMN recurrence ... OK');
+
+await sql`CREATE TABLE IF NOT EXISTS task_completions (
+  task_id UUID NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (task_id, day)
+)`;
+console.log('[init-schema] (extra) CREATE TABLE task_completions ... OK');
+
+await sql`CREATE INDEX IF NOT EXISTS idx_task_completions_user_day ON task_completions(user_id, day DESC, task_id)`;
+console.log('[init-schema] (extra) CREATE INDEX idx_task_completions_user_day ... OK');
+
+// 五期自检：8 表 / 新表关键列 / 7 索引 / 记忆向量维度 / users.last_care_at / tasks.recurrence 必须真实存在，任一失败 exit(1)
 const p4Tables = (await sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`) as Array<{
 	tablename: string;
 }>;
@@ -259,9 +281,10 @@ for (const required of [
 	'chat_sessions',
 	'chat_messages',
 	'user_memories',
+	'task_completions',
 ]) {
 	if (!p4Names.has(required)) {
-		console.error(`[init-schema] 自检失败：表 ${required} 不存在（期望 7 表）`);
+		console.error(`[init-schema] 自检失败：表 ${required} 不存在（期望 8 表）`);
 		process.exit(1);
 	}
 }
@@ -270,7 +293,8 @@ const p4Idx = (await sql`
 	SELECT indexname FROM pg_indexes
 	WHERE schemaname = 'public' AND indexname IN (
 		'idx_tasks_user', 'idx_tags_user', 'idx_kb_user',
-		'idx_chat_sessions_user', 'idx_chat_messages_session', 'idx_user_memories_user'
+		'idx_chat_sessions_user', 'idx_chat_messages_session', 'idx_user_memories_user',
+		'idx_task_completions_user_day'
 	)`) as Array<{ indexname: string }>;
 const p4IdxNames = new Set(p4Idx.map((i) => i.indexname));
 for (const required of [
@@ -280,9 +304,10 @@ for (const required of [
 	'idx_chat_sessions_user',
 	'idx_chat_messages_session',
 	'idx_user_memories_user',
+	'idx_task_completions_user_day',
 ]) {
 	if (!p4IdxNames.has(required)) {
-		console.error(`[init-schema] 自检失败：索引 ${required} 不存在（期望 6 索引）`);
+		console.error(`[init-schema] 自检失败：索引 ${required} 不存在（期望 7 索引）`);
 		process.exit(1);
 	}
 }
@@ -293,6 +318,8 @@ const p4Cols = (await sql`
 		OR (table_name = 'chat_messages' AND column_name IN ('id','session_id','role','content','tool_calls','tokens_in','tokens_out','created_at','seq'))
 		OR (table_name = 'user_memories' AND column_name IN ('id','user_id','kind','content','content_hash','embedding','confidence','created_at'))
 		OR (table_name = 'users' AND column_name = 'last_care_at')
+		OR (table_name = 'tasks' AND column_name = 'recurrence')
+		OR (table_name = 'task_completions' AND column_name IN ('task_id','user_id','day','created_at'))
 	)`) as Array<{ table_name: string; column_name: string }>;
 const p4ColKeys = new Set(p4Cols.map((c) => `${c.table_name}.${c.column_name}`));
 for (const required of [
@@ -320,6 +347,12 @@ for (const required of [
 	'user_memories.confidence',
 	'user_memories.created_at',
 	'users.last_care_at',
+	// 五期：每日待办（tasks.recurrence + task_completions 全列）
+	'tasks.recurrence',
+	'task_completions.task_id',
+	'task_completions.user_id',
+	'task_completions.day',
+	'task_completions.created_at',
 ]) {
 	if (!p4ColKeys.has(required)) {
 		console.error(`[init-schema] 自检失败：缺少列 ${required}`);
@@ -340,7 +373,7 @@ if (memEmbTypes.length === 0 || memEmbTypes[0].embedding_type !== 'vector(1024)'
 	process.exit(1);
 }
 console.log(
-	'[init-schema] (extra) 四期自检（7 表 / 关键列 / 6 索引 / vector(1024) / last_care_at）... OK',
+	'[init-schema] (extra) 五期自检（8 表 / 关键列 / 7 索引 / vector(1024) / last_care_at / recurrence）... OK',
 );
 
 console.log('[init-schema] 完成');

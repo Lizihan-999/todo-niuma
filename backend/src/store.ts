@@ -37,7 +37,11 @@ function isValidTask(value: unknown): value is Task {
 		typeof t.createdAt === 'string' &&
 		typeof t.updatedAt === 'string' &&
 		(t.description === undefined || typeof t.description === 'string') &&
-		(t.dueDate === undefined || typeof t.dueDate === 'string')
+		(t.dueDate === undefined || typeof t.dueDate === 'string') &&
+		// 五期：recurrence 必须 undefined-tolerant——旧 db.json 里的任务没有该字段。
+		// 若按必填校验（typeof === 'string'），存量任务会被 sanitizeDb 的 .filter() 静默丢弃、
+		// 再被 loadDb 立即落盘覆盖（不同于 JSON.parse 失败路径会先备份）→ 本地数据不可恢复丢失。
+		(t.recurrence === undefined || t.recurrence === 'once' || t.recurrence === 'daily')
 	);
 }
 

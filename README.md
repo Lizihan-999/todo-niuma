@@ -118,6 +118,18 @@ corepack pnpm dev:frontend
 > vercel --prod
 > ```
 >
+> **已登记的迁移项**（全部落在 `backend/scripts/init-schema.ts`，逐条独立 tagged template，幂等、可重复执行）：
+>
+> - 四期：`chat_messages.seq` 补列 —— `ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS seq BIGINT GENERATED ALWAYS AS IDENTITY`（消息稳定排序）。
+> - 五期：`tasks.recurrence` 补列 —— `ALTER TABLE tasks ADD COLUMN IF NOT EXISTS recurrence TEXT NOT NULL DEFAULT 'once' CHECK (recurrence IN ('once','daily'))`。
+>   内联**匿名** CHECK 使整条语句幂等（PG 对列级 CHECK 默认自动命名为 `tasks_recurrence_check`）；若显式具名就得改走
+>   `ALTER TABLE ... ADD CONSTRAINT`（非幂等），重跑撞 42710（约束已存在）→ 被 `db.ts` 的 `withRetry` 白重试 3 次后抛出，
+>   init-schema 失败，直接违背「可重复执行」承诺。PG 11+ 给存量表加带 `NOT NULL DEFAULT <常量>` 的列是**元数据操作**
+>   （默认值写进 catalog），不重写全表、不长时间持锁。
+> - 五期：`task_completions` 新表 —— 每日待办完成历史，一行 = 某任务在某个北京时间日打过一次勾；
+>   `PRIMARY KEY (task_id, day)`，对 `tasks(id)` / `users(id)` 双向 FK `ON DELETE CASCADE`。
+> - 五期：`idx_task_completions_user_day` 索引 —— `(user_id, day DESC, task_id)`，服务 listTasks / streak 的窗口查询。
+>
 > 若跳过 migrate 直接部署，新增列（如 `chat_messages.seq`）在生产库缺失，
 > 相关端点将产生不可预期的查询错误。后端启动时仅 console.error 告警、不阻断服务，
 > 但功能会降级——务必在 CI/CD 流水线中将 migrate 步骤置于 deploy 之前。
@@ -172,6 +184,41 @@ Backend Serverless Function 配置为 `maxDuration: 300`（300 秒 = 5 分钟）
 | --- | --- |
 | `AI_RERANK_MODEL` | 切换重排模型，默认 `gte-rerank-v2` |
 | `AGENT_LOOP_MODEL` | Agent 循环中间轮模型（必须在白名单内） |
+
+## 五期已知限制（每日待办）
+
+以下均为本期**有意的设计取舍**或既有产品级选择，不是缺陷；登记在此以免后续被误判为回归。
+
+1. **日界以北京时间为准**：服务端「今天」的唯一真相源是 `backend/src/beijing.ts`（固定 UTC+8，无夏令时）。
+   非 UTC+8 时区的用户会看到每日任务在**北京零点**重置，而非本地零点。前端逾期红标
+   （`frontend/src/composables/useTasks.ts` 的 `todayStr` / `isOverdueTask`）用的是**浏览器本地时区**，
+   这是五期之前就存在的既有产品级选择，本期未改。
+    > 评审曾建议在 `useTasks.ts` 第 20 行的 `isOverdueTask` 上加一行时区口径注释——已**驳回**：
+    > `useTasks.ts` 属本轮禁改线（要求 zero-diff），该口径限制只在本 README 登记。
+2. **streak 窗口上限 400 天**：`backend/src/daily.ts` 的 `STREAK_WINDOW_DAYS = 400`。
+   连续打卡超过 400 天的用户，streak 显示值封顶在窗口内可计的范围；`task_completions` 历史数据本身
+   **完整保留、不删除**，只是不参与计算。PostgresRepo 在 SQL 侧限窗（`day > windowStartDay(today)`），
+   JsonRepo（本地逃生门）在派生前对 `doneDates` 套用同一窗口裁剪，两条路径封顶值一致。
+3. **每日任务通常无 `dueDate`**：因此天然不进 care 的 `overdue` / `today` 统计，前端也不显示逾期红标
+   （`isOverdueTask` 要求 `task.dueDate` 存在）——符合预期，不是漏统计。
+4. **组合字段 PATCH 对每日任务非原子**：`PATCH /api/tasks/:id` 同时带 `completed` 与其他字段时，
+   先 `repo.setDailyCompletion` 打卡、再 `repo.updateTask` 改字段，两步**独立提交**（决策 3：明确不用
+   `sql.transaction`）。若第二步失败，第一步的打卡已生效；客户端重试整个 PATCH 即可自愈
+   （打卡走 `ON CONFLICT DO NOTHING`，幂等）。
+5. **`listTasks` 用 LEFT JOIN 关联打卡历史**：重度打卡用户（多任务 × 近 400 天历史）存在行放大，
+   单任务最多 400 行，受 `STREAK_WINDOW_DAYS = 400` 封顶。该 SQL 与实施计划逐字一致，本期不改。
+6. **API 加性变更**（老客户端读不到新键即按原语义工作，无破坏性改动）：
+    - 一次性任务：所有 REST 响应新增 `recurrence: 'once'` 键；
+    - 每日任务：新增 `recurrence` / `doneToday` / `streak`；
+    - `POST /api/tasks` 与 `POST /api/tasks/batch` 的**创建响应不含** `doneToday` / `streak`；
+      客户端如需这两个派生字段，POST 后跟一次 `GET /api/tasks`。
+7. **Agent 工具契约加性变更**：`list_tasks` 输出新增 `recurrence`（每日任务另带 `streak`）；
+   `create_task` 参数新增可选 `recurrence` 枚举 `'once' | 'daily'`（缺省 `once`）。
+8. **care 文案与慢路径开销**：文案由「近 7 日有更新的已完成任务」改为「近 7 日已完成任务」，
+   统计口径修正为**含今天共 7 个北京日**（`today-6 .. today`，repo 侧每日支路是闭区间 `day >= sinceDay`）；
+   care 慢路径 **+1 次 DB 往返**（`repo.countRecentCompletions` 的 UNION 聚合），
+   受 `users.last_care_at ≥ 24h` 缓存门保护，绝对 QPS 极低。一次性任务支路的
+   `updated_at >= now() - interval '7 days'` 近似保持原样。
 
 ## 实施记录：阶段 0 结论
 

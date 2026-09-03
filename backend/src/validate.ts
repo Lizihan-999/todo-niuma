@@ -1,6 +1,7 @@
-import type { Priority, Tag } from '@todo/shared';
+import type { Priority, Recurrence, Tag } from '@todo/shared';
 
 export const PRIORITIES: readonly Priority[] = ['low', 'medium', 'high'];
+export const RECURRENCES: readonly Recurrence[] = ['once', 'daily'];
 const DUE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** 字符串字段长度上限，超限返回 400 */
@@ -24,6 +25,13 @@ export function checkTitle(title: unknown): string | null {
 export function checkPriority(priority: unknown): string | null {
 	if (typeof priority !== 'string' || !PRIORITIES.includes(priority as Priority)) {
 		return `priority must be one of ${PRIORITIES.map((p) => `'${p}'`).join(' | ')}`;
+	}
+	return null;
+}
+
+export function checkRecurrence(recurrence: unknown): string | null {
+	if (typeof recurrence !== 'string' || !RECURRENCES.includes(recurrence as Recurrence)) {
+		return `recurrence must be one of ${RECURRENCES.map((r) => `'${r}'`).join(' | ')}`;
 	}
 	return null;
 }

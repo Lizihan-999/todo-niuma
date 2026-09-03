@@ -48,6 +48,8 @@ const priorityMeta: Record<Task['priority'], { label: string; cls: string }> = {
 				<span class="badge" :class="priorityMeta[task.priority].cls">
 					{{ priorityMeta[task.priority].label }}
 				</span>
+				<span v-if="task.recurrence === 'daily'" class="badge badge-daily">🔁 每日</span>
+				<span v-if="task.recurrence === 'daily' && task.streak" class="badge badge-daily">🔥 连续 {{ task.streak }} 天</span>
 				<span v-if="task.dueDate" class="task-due" :class="{ overdue }">
 					📅 {{ task.dueDate }}
 					<template v-if="overdue">· 已逾期</template>

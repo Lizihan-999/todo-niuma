@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { Tag, Task } from '@todo/shared';
+import type { Recurrence, Tag, Task } from '@todo/shared';
 import { LOCAL_USER_ID, getSql, withRetry } from './db.js';
 import { db, saveDb } from './store.js';
+import { todayBeijing } from './beijing.js';
+import { computeStreak, isDaily, STREAK_WINDOW_DAYS } from './daily.js';
 
 export interface TagUpdateFields {
 	name?: string;
@@ -53,6 +55,14 @@ export interface UpdateTagOutcome {
 	duplicate: boolean;
 }
 
+/** setDailyCompletion 返回形态：区分三种结局，路由层据此决定响应 */
+export interface DailyCompletionResult {
+	/** 'ok' = 每日任务操作成功或幂等 no-op; 'not_found' = 任务不存在; 'not_daily' = 非每日任务（路由应走 updateTask） */
+	status: 'ok' | 'not_found' | 'not_daily';
+	/** status === 'ok' 时必有值：带派生 completed/doneToday/streak 的完整 Task */
+	task?: Task;
+}
+
 /** 数据访问契约：阶段 1 由 PostgresRepo / JsonRepo 双实现 */
 export interface TodoRepo {
 	listTasks(userId: string): Promise<Task[]>;
@@ -78,6 +88,11 @@ export interface TodoRepo {
 	updateProfile(userId: string, fields: ProfileUpdateFields): Promise<ProfileView | null>;
 	getEncryptedAiKey(userId: string): Promise<string | null>;
 	setEncryptedAiKey(userId: string, enc: string | null): Promise<void>;
+
+	// 五期：每日任务打卡（单语句 CTE，1 次 Neon 往返完成校验+增删+回传派生结果）
+	setDailyCompletion(userId: string, taskId: string, done: boolean): Promise<DailyCompletionResult>;
+	// 五期：近 N 日有完成记录的去重任务数（供 care doneWeek 使用）
+	countRecentCompletions(userId: string, sinceDay: string): Promise<number>;
 }
 
 /* -------------------------------- Postgres -------------------------------- */
@@ -91,7 +106,41 @@ function isUniqueViolation(err: unknown): boolean {
 	return typeof err === 'object' && err !== null && (err as { code?: string }).code === UNIQUE_VIOLATION;
 }
 
-function toTask(row: Row): Task {
+/** 计算 streak 窗口的起始日（today - STREAK_WINDOW_DAYS），用于 SQL 的 day > $2 过滤 */
+function windowStartDay(today: string): string {
+	const noonMs = Date.parse(`${today}T12:00:00+08:00`);
+	return todayBeijing(noonMs - STREAK_WINDOW_DAYS * 24 * 3600 * 1000);
+}
+
+/**
+ * JsonRepo（本地逃生门）侧的窗口裁剪（评审修复轮 M4）：与 PostgresRepo 的 SQL `day > ${wStart}`
+ * 语义逐字一致（严格大于 windowStartDay(today)），使本地派生的 streak 同样封顶 STREAK_WINDOW_DAYS。
+ * 只裁剪**参与计算**的日期；doneDates 存储本身完整保留、不丢历史。
+ * streak 算法仍只有 daily.ts 的 computeStreak 一处，本函数不做任何连续性判定。
+ */
+function windowedDoneDays(days: string[], today: string): string[] {
+	const wStart = windowStartDay(today);
+	return days.filter((day) => day > wStart);
+}
+
+/**
+ * toTask 的每日派生上下文：由调用方（listTasks / updateTask / setDailyCompletion）提供，
+ * toTask 本身是纯映射函数，不发 DB 查询。
+ */
+interface DailyContext {
+	days: string[];
+	today: string;
+}
+
+/**
+ * 行 → Task 映射咽喉（纯函数）。
+ * - 始终挑列 recurrence（NOT NULL DEFAULT 'once'，旧行降级为 'once'）
+ * - 当 isDaily 且提供了 dailyCtx 时：派生 completed / doneToday / streak
+ * - 非 daily 时：三个派生键一律不出现（doneToday/streak 不赋值，completed 取列值），
+ *   保证一次性任务响应体逐字节零回归
+ */
+function toTask(row: Row, dailyCtx?: DailyContext): Task {
+	const recurrence = ((row.recurrence as string | null | undefined) ?? 'once') as Recurrence;
 	const task: Task = {
 		id: row.id as string,
 		title: row.title as string,
@@ -100,12 +149,20 @@ function toTask(row: Row): Task {
 		tagIds: [...((row.tag_ids as string[] | null | undefined) ?? [])],
 		createdAt: new Date(row.created_at as string).toISOString(),
 		updatedAt: new Date(row.updated_at as string).toISOString(),
+		recurrence,
 	};
 	if (row.description !== null && row.description !== undefined) {
 		task.description = row.description as string;
 	}
 	if (row.due_date !== null && row.due_date !== undefined) {
 		task.dueDate = row.due_date as string;
+	}
+	// 五期：每日任务派生 completed/doneToday/streak（非 daily 时这三键不出现，逐字节零回归）
+	if (recurrence === 'daily' && dailyCtx) {
+		const doneToday = dailyCtx.days.includes(dailyCtx.today);
+		task.completed = doneToday;
+		task.doneToday = doneToday;
+		task.streak = computeStreak(dailyCtx.days, dailyCtx.today);
 	}
 	return task;
 }
@@ -128,18 +185,50 @@ export class PostgresRepo implements TodoRepo {
 		return userId === 'local' ? LOCAL_USER_ID : userId;
 	}
 
+	/**
+	 * 五期：单语句双 CTE，1 次 Neon 往返取回所有任务 + 近 STREAK_WINDOW_DAYS 天的完成历史。
+	 * 照 ai/hybrid.ts:128-174 的多 CTE 样板，全参数化 + 外层 withRetry。
+	 * LEFT JOIN 让无历史的任务产生一行 day=null，JS 侧按 task id 分组时过滤掉 null。
+	 */
 	async listTasks(userId: string): Promise<Task[]> {
-		const rows = (await withRetry((sql) => sql`SELECT * FROM tasks WHERE user_id = ${this.pgUserId(userId)}`)) as Row[];
-		return rows.map(toTask);
+		const pgUser = this.pgUserId(userId);
+		const today = todayBeijing();
+		const wStart = windowStartDay(today);
+		const rows = (await withRetry((sql) => sql`
+			WITH t AS (SELECT * FROM tasks WHERE user_id = ${pgUser}),
+			     d AS (SELECT task_id, day FROM task_completions WHERE user_id = ${pgUser} AND day > ${wStart})
+			SELECT t.*, d.day FROM t LEFT JOIN d ON d.task_id = t.id ORDER BY t.id, d.day DESC
+		`)) as Row[];
+
+		// 按 task id 分组，把 day 聚成 days 数组
+		const taskMap = new Map<string, { row: Row; days: string[] }>();
+		for (const r of rows) {
+			const id = r.id as string;
+			if (!taskMap.has(id)) {
+				taskMap.set(id, { row: r, days: [] });
+			}
+			// LEFT JOIN 无历史时 day 为 null，过滤掉
+			if (r.day !== null && r.day !== undefined) {
+				taskMap.get(id)!.days.push(r.day as string);
+			}
+		}
+
+		const tasks: Task[] = [];
+		for (const { row, days } of taskMap.values()) {
+			tasks.push(toTask(row, { days, today }));
+		}
+		return tasks;
 	}
 
 	async createTask(userId: string, task: Task): Promise<Task> {
+		// 五期契约（评审修复轮 M3）：每日任务的 tasks.completed 列恒 false、永不写入（真相只在 task_completions），
+		// 与 updateTask 的防御性纵深（忽略 fields.completed）、createTasks 的硬编码 false、JsonRepo.updateTask 同款防线。
 		await withRetry((sql) => sql`
-			INSERT INTO tasks (id, user_id, title, description, completed, priority, due_date, tag_ids, created_at, updated_at)
+			INSERT INTO tasks (id, user_id, title, description, completed, priority, due_date, tag_ids, recurrence, created_at, updated_at)
 			VALUES (
 				${task.id}, ${this.pgUserId(userId)}, ${task.title}, ${task.description ?? null},
-				${task.completed}, ${task.priority}, ${task.dueDate ?? null}, ${task.tagIds},
-				${task.createdAt}, ${task.updatedAt}
+				${task.recurrence === 'daily' ? false : task.completed}, ${task.priority}, ${task.dueDate ?? null}, ${task.tagIds},
+				${task.recurrence ?? 'once'}, ${task.createdAt}, ${task.updatedAt}
 			)`);
 		return task;
 	}
@@ -150,28 +239,37 @@ export class PostgresRepo implements TodoRepo {
 		// 单语句多行 INSERT（一次往返）：不用 sql.unsafe()（该路径实测静默不落库），全部参数化。
 		// 用 unnest 展开平行数组；嵌套数组（uuid[][]）驱动会序列化成一维，
 		// 故把每行 tagIds 在 JS 侧拼成 '{id1,id2}' 数组字面量再 ::uuid[] 转型。
+		// recurrence 是标量 text[]，无此陷阱。
 		const ids = inputs.map((t) => t.id);
 		const titles = inputs.map((t) => t.title);
 		const descriptions = inputs.map((t) => t.description ?? null);
 		const priorities = inputs.map((t) => t.priority);
 		const dueDates = inputs.map((t) => t.dueDate ?? null);
 		const tagLiterals = inputs.map((t) => `{${t.tagIds.join(',')}}`);
+		const recurrences = inputs.map((t) => t.recurrence ?? 'once');
 		const createdAt = new Date().toISOString();
 		const stamps = inputs.map(() => createdAt);
 		await withRetry((sql) => sql`
-			INSERT INTO tasks (id, user_id, title, description, completed, priority, due_date, tag_ids, created_at, updated_at)
-			SELECT u.id, ${pgUser}, u.title, u.description, false, u.priority, u.due_date, u.tag_ids::uuid[], u.created_at, u.created_at
+			INSERT INTO tasks (id, user_id, title, description, completed, priority, due_date, tag_ids, recurrence, created_at, updated_at)
+			SELECT u.id, ${pgUser}, u.title, u.description, false, u.priority, u.due_date, u.tag_ids::uuid[], u.recurrence, u.created_at, u.created_at
 			FROM unnest(
 				${ids}::uuid[], ${titles}::text[], ${descriptions}::text[], ${priorities}::text[],
-				${dueDates}::text[], ${tagLiterals}::text[], ${stamps}::timestamptz[]
-			) AS u(id, title, description, priority, due_date, tag_ids, created_at)`);
+				${dueDates}::text[], ${tagLiterals}::text[], ${recurrences}::text[], ${stamps}::timestamptz[]
+			) AS u(id, title, description, priority, due_date, tag_ids, recurrence, created_at)`);
 		return inputs;
 	}
 
+	/**
+	 * 五期改动：
+	 * - SET 列表不加 recurrence（决策 ⑤ 创建后不可编辑）
+	 * - 防御性纵深：若目标是每日任务，忽略 fields.completed（倒灌陷阱第二道防线）
+	 * - UPDATE...RETURNING 改为 CTE 同时取回 hist days，使 toTask 能正确派生每日字段
+	 */
 	async updateTask(userId: string, taskId: string, fields: TaskUpdateFields): Promise<Task | null> {
 		// ⚠️ 该环境下 sql.unsafe()（HTTP 路径）会静默不落库，故全部走 tagged template（WebSocket 路径）：
 		// 先取当前行，在 JS 侧按 PATCH 语义合并（键存在才更新，null 清除），再整体 UPDATE 并刷新 updated_at
-		const rows = (await withRetry((sql) => sql`SELECT * FROM tasks WHERE id = ${taskId} AND user_id = ${this.pgUserId(userId)}`)) as Row[];
+		const pgUser = this.pgUserId(userId);
+		const rows = (await withRetry((sql) => sql`SELECT * FROM tasks WHERE id = ${taskId} AND user_id = ${pgUser}`)) as Row[];
 		if (rows.length === 0) return null;
 		const row = rows[0];
 
@@ -179,24 +277,132 @@ export class PostgresRepo implements TodoRepo {
 		const description = 'description' in fields
 			? fields.description ?? null
 			: ((row.description as string | null) ?? null);
-		const completed = fields.completed !== undefined ? fields.completed : (row.completed as boolean);
+		// 五期防御性纵深：每日任务的 completed 列恒 false、真相只在 task_completions，
+		// 忽略 fields.completed 避免派生值经 HTTP 回环倒灌写库（Critical 陷阱第二道防线）
+		const targetIsDaily = (row.recurrence as string) === 'daily';
+		const completed = targetIsDaily
+			? (row.completed as boolean)
+			: (fields.completed !== undefined ? fields.completed : (row.completed as boolean));
 		const priority = fields.priority !== undefined ? fields.priority : (row.priority as string);
 		const dueDate = 'dueDate' in fields ? fields.dueDate ?? null : ((row.due_date as string | null) ?? null);
 		const tagIds = fields.tagIds !== undefined ? fields.tagIds : [...((row.tag_ids as string[] | null) ?? [])];
 		const updatedAt = new Date().toISOString();
 
+		// CTE：UPDATE + 同时取回完成历史（使 toTask 能正确派生每日字段）
+		const today = todayBeijing();
+		const wStart = windowStartDay(today);
 		const updated = (await withRetry((sql) => sql`
-			UPDATE tasks
-			SET title = ${title}, description = ${description}, completed = ${completed},
-				priority = ${priority}, due_date = ${dueDate}, tag_ids = ${tagIds}, updated_at = ${updatedAt}
-			WHERE id = ${taskId} AND user_id = ${this.pgUserId(userId)}
-			RETURNING *`)) as Row[];
-		return updated.length > 0 ? toTask(updated[0]) : null;
+			WITH upd AS (
+				UPDATE tasks
+				SET title = ${title}, description = ${description}, completed = ${completed},
+					priority = ${priority}, due_date = ${dueDate}, tag_ids = ${tagIds}, updated_at = ${updatedAt}
+				WHERE id = ${taskId} AND user_id = ${pgUser}
+				RETURNING *
+			), hist AS (
+				SELECT COALESCE(array_agg(day ORDER BY day DESC), '{}'::text[]) AS days
+				FROM task_completions WHERE task_id = ${taskId} AND user_id = ${pgUser} AND day > ${wStart}
+			)
+			SELECT u.*, h.days FROM upd u CROSS JOIN hist h`)) as Row[];
+		if (updated.length === 0) return null;
+		const resultRow = updated[0];
+		const days = (resultRow.days as string[] | null) ?? [];
+		return toTask(resultRow, { days, today });
 	}
 
 	async deleteTask(userId: string, taskId: string): Promise<boolean> {
 		const rows = (await withRetry((sql) => sql`DELETE FROM tasks WHERE id = ${taskId} AND user_id = ${this.pgUserId(userId)} RETURNING id`)) as Row[];
 		return rows.length > 0;
+	}
+
+	/**
+	 * 五期：每日任务打卡——单语句 CTE，1 次 Neon 往返完成「校验存在 → 增/删今天 → 回传派生结果」。
+	 * done=true 走 INSERT ON CONFLICT DO NOTHING（强制：db.ts isRetryable 排除 23xxx，唯一键冲突不会被重试消化）。
+	 * done=false 走对偶 DELETE ... USING tgt。
+	 * 明确不用 sql.transaction()（决策 3）。
+	 *
+	 * RETURNING 非空即成功（guard_count > 0）；为空则区分 not_found / not_daily。
+	 * 所有 count(*) 加 ::int（HTTP 驱动 bigint 回字符串，惯例见 chat-repo.ts:222、kb-repo.ts:219）。
+	 */
+	async setDailyCompletion(userId: string, taskId: string, done: boolean): Promise<DailyCompletionResult> {
+		const pgUser = this.pgUserId(userId);
+		const today = todayBeijing();
+		const wStart = windowStartDay(today);
+
+		let rows: Row[];
+		if (done) {
+			// INSERT 路径：guard 确保目标存在且为 daily
+			rows = (await withRetry((sql) => sql`
+				WITH tgt AS (SELECT * FROM tasks WHERE id = ${taskId} AND user_id = ${pgUser}),
+				     guard AS (SELECT 1 AS ok FROM tgt WHERE (SELECT count(*)::int FROM tgt) = 1 AND (SELECT recurrence FROM tgt) = 'daily'),
+				     ins AS (
+				       INSERT INTO task_completions (task_id, user_id, day)
+				       SELECT ${taskId}, ${pgUser}, ${today} FROM guard
+				       ON CONFLICT (task_id, day) DO NOTHING
+				       RETURNING 1 AS inserted
+				     ),
+				     hist AS (
+				       SELECT COALESCE(array_agg(day ORDER BY day DESC), '{}'::text[]) AS days
+				       FROM task_completions WHERE task_id = ${taskId} AND user_id = ${pgUser} AND day > ${wStart}
+				     )
+				SELECT t.*, h.days, (SELECT count(*)::int FROM ins) AS ins_count, (SELECT count(*)::int FROM guard) AS guard_count
+				FROM tgt t CROSS JOIN hist h
+			`)) as Row[];
+		} else {
+			// DELETE 路径：guard 确保目标存在且为 daily
+			rows = (await withRetry((sql) => sql`
+				WITH tgt AS (SELECT * FROM tasks WHERE id = ${taskId} AND user_id = ${pgUser}),
+				     guard AS (SELECT 1 AS ok FROM tgt WHERE (SELECT count(*)::int FROM tgt) = 1 AND (SELECT recurrence FROM tgt) = 'daily'),
+				     del AS (
+				       DELETE FROM task_completions
+				       WHERE task_id = ${taskId} AND user_id = ${pgUser} AND day = ${today}
+				         AND (SELECT count(*)::int FROM guard) = 1
+				       RETURNING 1 AS deleted
+				     ),
+				     hist AS (
+				       SELECT COALESCE(array_agg(day ORDER BY day DESC), '{}'::text[]) AS days
+				       FROM task_completions WHERE task_id = ${taskId} AND user_id = ${pgUser} AND day > ${wStart}
+				     )
+				SELECT t.*, h.days, (SELECT count(*)::int FROM del) AS del_count, (SELECT count(*)::int FROM guard) AS guard_count
+				FROM tgt t CROSS JOIN hist h
+			`)) as Row[];
+		}
+
+		// 0 行 → 任务不存在
+		if (rows.length === 0) return { status: 'not_found' };
+
+		const row = rows[0];
+		const guardCount = Number(row.guard_count ?? 0);
+		// guard_count = 0 → 任务存在但不是每日任务
+		if (guardCount === 0) return { status: 'not_daily' };
+
+		// 成功：hist 是 pre-statement 快照，JS 侧调整得到 post-operation days
+		const histDays = (row.days as string[] | null) ?? [];
+		const adjustedDays = done
+			? [...histDays, today] // 幂等：computeStreak 内部 Set 去重
+			: histDays.filter((d) => d !== today);
+		const task = toTask(row, { days: adjustedDays, today });
+		return { status: 'ok', task };
+	}
+
+	/**
+	 * 五期：近 N 日有完成记录的去重任务数（供 care doneWeek 使用）。
+	 * UNION 查询：每日任务查 task_completions 真实记录 + 一次性任务保留近似支路。
+	 * count(*)::int 惯例（HTTP 驱动 bigint 回字符串）。
+	 */
+	async countRecentCompletions(userId: string, sinceDay: string): Promise<number> {
+		const pgUser = this.pgUserId(userId);
+		const rows = (await withRetry((sql) => sql`
+			SELECT count(DISTINCT x.task_id)::int AS n FROM (
+				SELECT tc.task_id FROM task_completions tc
+					JOIN tasks t ON t.id = tc.task_id
+				 WHERE tc.user_id = ${pgUser} AND t.recurrence = 'daily' AND tc.day >= ${sinceDay}
+				UNION
+				SELECT t.id FROM tasks t
+				 WHERE t.user_id = ${pgUser} AND t.recurrence <> 'daily' AND t.completed
+				   AND t.updated_at >= now() - interval '7 days'
+			) x
+		`)) as Row[];
+		return rows.length > 0 ? Number(rows[0].n ?? 0) : 0;
 	}
 
 	async listTags(userId: string): Promise<Tag[]> {
@@ -346,6 +552,9 @@ interface JsonProfile {
 	dashscopeKeyEnc?: string | null;
 }
 
+/** JsonRepo 本地存储的每日任务附加字段（db.json 内可选，复用 daily.ts 纯函数派生） */
+type JsonStoredTask = Task & { doneDates?: string[] };
+
 /** 包装现有 store.ts 的内存 db + saveDb 落盘，userId 参数忽略（恒 'local'），行为与旧版完全一致 */
 export class JsonRepo implements TodoRepo {
 	/** 阶段 2 用户方法的内存占位（本阶段不会走 JsonRepo 鉴权） */
@@ -354,8 +563,28 @@ export class JsonRepo implements TodoRepo {
 	/** 个人信息 / 自带密钥的内存存储（不落盘，仅本地逃生门使用） */
 	private profiles = new Map<string, JsonProfile>();
 
+	/** 五期：listTasks 输出时对每日任务派生 completed/doneToday/streak（复用 daily.ts 纯函数，严禁另写 streak 算法） */
 	async listTasks(_userId: string): Promise<Task[]> {
-		return [...db.tasks];
+		const today = todayBeijing();
+		return db.tasks.map((t) => {
+			const stored = t as JsonStoredTask;
+			const recurrence = stored.recurrence ?? 'once';
+			// 分离内部存储字段 doneDates，不泄漏到 API 响应
+			const { doneDates: _dd, ...rest } = stored;
+			if (recurrence !== 'daily') {
+				return { ...rest, recurrence } as Task;
+			}
+			// M4：派生前套用 STREAK_WINDOW_DAYS 窗口裁剪（today 恒在窗口内，doneToday 语义不变）
+			const days = windowedDoneDays(_dd ?? [], today);
+			const doneToday = days.includes(today);
+			return {
+				...rest,
+				recurrence,
+				completed: doneToday,
+				doneToday,
+				streak: computeStreak(days, today),
+			} as Task;
+		});
 	}
 
 	async createTask(_userId: string, task: Task): Promise<Task> {
@@ -371,8 +600,12 @@ export class JsonRepo implements TodoRepo {
 		return inputs;
 	}
 
+	/**
+	 * 五期防御性纵深：每日任务忽略 fields.completed（倒灌陷阱第二道防线，与 PostgresRepo 一致）。
+	 * 其余字段正常更新。
+	 */
 	async updateTask(_userId: string, taskId: string, fields: TaskUpdateFields): Promise<Task | null> {
-		const task = db.tasks.find((t) => t.id === taskId);
+		const task = db.tasks.find((t) => t.id === taskId) as JsonStoredTask | undefined;
 		if (!task) return null;
 
 		if (fields.title !== undefined) task.title = fields.title;
@@ -380,7 +613,10 @@ export class JsonRepo implements TodoRepo {
 			if (fields.description == null) delete task.description;
 			else task.description = fields.description;
 		}
-		if (fields.completed !== undefined) task.completed = fields.completed;
+		// 五期防御性纵深：每日任务的 completed 列恒 false，忽略 fields.completed
+		if (!isDaily(task)) {
+			if (fields.completed !== undefined) task.completed = fields.completed;
+		}
 		if (fields.priority !== undefined) task.priority = fields.priority;
 		if ('dueDate' in fields) {
 			if (fields.dueDate == null) delete task.dueDate;
@@ -390,7 +626,24 @@ export class JsonRepo implements TodoRepo {
 		task.updatedAt = new Date().toISOString();
 
 		await saveDb();
-		return task;
+
+		// 返回带派生字段的 Task（每日任务需要 doneToday/streak）
+		const today = todayBeijing();
+		const recurrence = task.recurrence ?? 'once';
+		const { doneDates: _dd, ...rest } = task;
+		if (recurrence !== 'daily') {
+			return { ...rest, recurrence } as Task;
+		}
+		// M4：同 listTasks——派生前套用 STREAK_WINDOW_DAYS 窗口裁剪
+		const days = windowedDoneDays(_dd ?? [], today);
+		const doneToday = days.includes(today);
+		return {
+			...rest,
+			recurrence,
+			completed: doneToday,
+			doneToday,
+			streak: computeStreak(days, today),
+		} as Task;
 	}
 
 	async deleteTask(_userId: string, taskId: string): Promise<boolean> {
@@ -399,6 +652,60 @@ export class JsonRepo implements TodoRepo {
 		db.tasks.splice(index, 1);
 		await saveDb();
 		return true;
+	}
+
+	/**
+	 * 五期：JsonRepo 的每日打卡实现——在 doneDates 数组上增/删今天，
+	 * 复用 daily.ts 的 isDaily/computeStreak 派生结果，严禁另写 streak 算法。
+	 */
+	async setDailyCompletion(_userId: string, taskId: string, done: boolean): Promise<DailyCompletionResult> {
+		const task = db.tasks.find((t) => t.id === taskId) as JsonStoredTask | undefined;
+		if (!task) return { status: 'not_found' };
+		if (!isDaily(task)) return { status: 'not_daily' };
+
+		const today = todayBeijing();
+		if (!task.doneDates) task.doneDates = [];
+		if (done) {
+			if (!task.doneDates.includes(today)) task.doneDates.push(today);
+		} else {
+			task.doneDates = task.doneDates.filter((d) => d !== today);
+		}
+		await saveDb();
+
+		// M4：doneDates 存储完整保留，仅参与 streak 派生的日期套用 STREAK_WINDOW_DAYS 窗口裁剪
+		const days = windowedDoneDays(task.doneDates, today);
+		const doneToday = days.includes(today);
+		const { doneDates: _dd, ...rest } = task;
+		const result: Task = {
+			...rest,
+			recurrence: task.recurrence ?? 'once',
+			completed: doneToday,
+			doneToday,
+			streak: computeStreak(days, today),
+		} as Task;
+		return { status: 'ok', task: result };
+	}
+
+	/**
+	 * 五期：JsonRepo 的 countRecentCompletions——每日任务查 doneDates 真实记录 + 一次性任务保留近似支路。
+	 */
+	async countRecentCompletions(_userId: string, sinceDay: string): Promise<number> {
+		const weekAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+		const ids = new Set<string>();
+		for (const t of db.tasks) {
+			const stored = t as JsonStoredTask;
+			if (isDaily(stored)) {
+				// 每日任务：doneDates 中有 >= sinceDay 的记录即计入
+				const dates = stored.doneDates ?? [];
+				if (dates.some((d) => d >= sinceDay)) ids.add(stored.id);
+			} else {
+				// 一次性任务：completed=true 且 updatedAt 在近 7 日内
+				if (stored.completed && new Date(stored.updatedAt).getTime() >= weekAgoMs) {
+					ids.add(stored.id);
+				}
+			}
+		}
+		return ids.size;
 	}
 
 	async listTags(_userId: string): Promise<Tag[]> {
