@@ -1,13 +1,19 @@
+import { env } from '../env.js';
 import { Router, type Request, type Response } from 'express';
 import type { Task } from '@todo/shared';
+import { generateText } from 'ai';
 import {
 	chatJSON,
 	chatVision,
+	getDefaultTextModel,
 	getTextModelOptions,
 	getVisionModelOptions,
 	listModels,
+	SYSTEM_PROMPT,
+	TEXT_TIMEOUT_MS,
 	type AiError,
 } from '../ai/client.js';
+import { createDashscopeProvider, mapAiSdkError } from '../ai/provider.js';
 import { getAsrModelOptions, transcribe } from '../ai/asr.js';
 import { fetchRelevantContext } from '../ai/knowledge.js';
 import { decryptKey } from '../ai/secrets.js';
@@ -61,8 +67,8 @@ function requestUserId(req: Request): string {
 export async function resolveUserKey(repo: TodoRepo, userId: string): Promise<string> {
 	const plain = decryptKey(await repo.getEncryptedAiKey(userId));
 	if (plain) return plain;
-	if (process.env.AI_SHARED_KEY_FALLBACK === 'on') {
-		const shared = process.env.DASHSCOPE_API_KEY;
+	if (env.AI_SHARED_KEY_FALLBACK === 'on') {
+		const shared = env.DASHSCOPE_API_KEY;
 		if (shared) return shared;
 	}
 	const err: AiError = new Error('军师要你自己的钥匙：去设置中心配一个百炼 Key');
@@ -119,6 +125,18 @@ export function createAiRouter(repo: TodoRepo): Router {
 	});
 
 	// POST /api/ai/parse-text —— 碎碎念 → 结构化草稿
+	//
+	// 任务 #83 PoC：本端点已迁移到 Vercel AI SDK 的 generateText，作为渐进式引入的首个验证点。
+	// 迁移边界（严格对齐既有语义，零行为差异）：
+	// - system 提示词沿用 client.ts 导出的 SYSTEM_PROMPT（"只输出合法 JSON"），
+	//   保证上游收到的 messages 与既有 chatJSON 逐字节等价（chatJSON 内部也是把它拼到 messages[0]）。
+	// - 未启用 response_format=json_object：@ai-sdk/openai v4 未直接暴露该 providerOption，
+	//   且 parseDrafts → extractJSON 管线已能剥 markdown 围栏 + 截取首个平衡 {...} 片段，
+	//   qwen-plus 在此系统提示词下稳定返回 JSON，功能等价（若后续实测出漂移，
+	//   可通过 createOpenAI({ fetch }) 注入 response_format 或改用 generateObject + zod schema）。
+	// - 超时 20s（TEXT_TIMEOUT_MS）+ maxRetries:1，与 client.ts callChat 的重试骨架逐条对齐。
+	// - 错误经 mapAiSdkError 映射为既有 AiError（400 AI_KEY_INVALID / 502 上游 / 504 超时），
+	//   next(err) 后由 app.ts 全局错误中间件按既有契约生成响应，前端 UX 零变化。
 	router.post('/parse-text', async (req: Request, res: Response, next) => {
 		const body = readBody(req);
 
@@ -142,20 +160,22 @@ export function createAiRouter(repo: TodoRepo): Router {
 			const apiKey = await resolveUserKey(repo, requestUserId(req));
 			// RAG：主人知识库参考（失败静默为空串，提示词与改造前逐字节一致）
 			const kbContext = await fetchRelevantContext(kb, apiKey, requestUserId(req), body.text);
-			const raw = await chatJSON(
-				apiKey,
-				[
-					{
-						role: 'user',
-						content: buildParseTextPrompt(body.text, kbContext || undefined),
-					},
-				],
-				{ model: body.model as string | undefined },
+			// 用户钥匙 → provider 工厂 → 具体模型（客户端传的 model 已过白名单校验）
+			const model = createDashscopeProvider(apiKey)(
+				(body.model as string | undefined) ?? getDefaultTextModel(),
 			);
+			const { text: raw } = await generateText({
+				model,
+				system: SYSTEM_PROMPT,
+				prompt: buildParseTextPrompt(body.text, kbContext || undefined),
+				abortSignal: AbortSignal.timeout(TEXT_TIMEOUT_MS),
+				maxRetries: 1,
+			});
 			const { items, dropped } = parseDrafts(raw);
 			res.json({ items, reply: extractReply(raw), dropped });
 		} catch (err) {
-			next(err);
+			// AI SDK 错误（APICallError / TimeoutError）→ 既有 AiError 语义；非 AI SDK 错误原样透传
+			next(mapAiSdkError(err));
 		}
 	});
 

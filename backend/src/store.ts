@@ -5,8 +5,28 @@ import type { Tag, Task } from '@todo/shared';
 import { PRIORITIES } from './validate.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(__dirname, '..', 'data');
-export const DB_PATH = path.join(__dirname, '..', 'data', 'db.json');
+
+/** 默认落盘路径：backend/data/db.json（未被 TODO_DB_PATH 覆盖时的唯一真相）。 */
+const DEFAULT_DB_PATH = path.join(__dirname, '..', 'data', 'db.json');
+
+/**
+ * 兼容既有导出：默认 db.json 路径常量。
+ * 注意：实际读写一律经 resolveDbPath()（惰性读 env），本常量仅为默认值/向后兼容用途；
+ * 目前仓库内无其它模块 import 它。
+ */
+export const DB_PATH = DEFAULT_DB_PATH;
+
+/**
+ * 运行时真实 db.json 路径（F-2b 测试隔离）。
+ * 惰性读 process.env.TODO_DB_PATH：未设置则回落默认 backend/data/db.json（生产/开发行为逐字不变）；
+ * 设置后（如测试预加载 tests/_isolate-db.ts 指向 os.tmpdir()）则把落盘重定向到临时文件，
+ * 使「跑测试绝不改写开发者真实 db.json」。
+ * 采用惰性（每次读写时求值）而非模块加载期定值：即便 env 在 store.ts 被 import 之后、
+ * 首次读写之前才设置，也能生效——比模块级常量更鲁棒。
+ */
+function resolveDbPath(): string {
+	return process.env.TODO_DB_PATH ?? DEFAULT_DB_PATH;
+}
 
 export interface Db {
 	tasks: Task[];
@@ -84,9 +104,10 @@ function sanitizeDb(parsed: Db): {
  * 返回 true 表示需要立即把内存中的干净数据落盘（调用方应紧接着 saveDb）。
  */
 export function loadDb(): boolean {
+	const dbPath = resolveDbPath();
 	let raw: string;
 	try {
-		raw = fs.readFileSync(DB_PATH, 'utf8');
+		raw = fs.readFileSync(dbPath, 'utf8');
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
 			db.tasks = [];
@@ -98,6 +119,12 @@ export function loadDb(): boolean {
 		db.tags = [];
 		return true;
 	}
+
+	// F-2a：剥离可能存在的 UTF-8 BOM（EF BB BF）。Node 的 'utf8' 解码**不会**去掉 BOM，
+	// 带 BOM 时 JSON.parse 会抛 "Unexpected token '﻿'" → 落入下方 catch 被误判为文件损坏 →
+	// 备份 db.json.bak-<ts> 后重建空库并落盘覆盖，表现为「起一次后端本地任务全没了」。
+	// BOM 常由 PowerShell 5.1 Set-Content/Out-File 或部分编辑器写入产生，肉眼不可见（仅多 3 字节）。
+	raw = raw.replace(/^\uFEFF/, '');
 
 	try {
 		const parsed: unknown = JSON.parse(raw);
@@ -118,9 +145,9 @@ export function loadDb(): boolean {
 		}
 		return false;
 	} catch (err) {
-		const backupPath = `${DB_PATH}.bak-${Date.now()}`;
+		const backupPath = `${dbPath}.bak-${Date.now()}`;
 		try {
-			fs.copyFileSync(DB_PATH, backupPath);
+			fs.copyFileSync(dbPath, backupPath);
 			console.warn(
 				`[store] db.json 无法解析（${(err as Error).message}），已备份为 ` +
 					`${path.basename(backupPath)} 并重建空库`,
@@ -140,10 +167,12 @@ export function loadDb(): boolean {
 
 /** 真正执行一次落盘：写临时文件后原子重命名覆盖。 */
 async function writeDb(): Promise<void> {
-	await fs.promises.mkdir(DATA_DIR, { recursive: true });
-	const tmpPath = `${DB_PATH}.tmp`;
+	const dbPath = resolveDbPath();
+	// 目录随 dbPath 派生：默认 backend/data；被 TODO_DB_PATH 覆盖时（如 os.tmpdir()）自动指向其所在目录。
+	await fs.promises.mkdir(path.dirname(dbPath), { recursive: true });
+	const tmpPath = `${dbPath}.tmp`;
 	await fs.promises.writeFile(tmpPath, `${JSON.stringify(db, null, '\t')}\n`, 'utf8');
-	await fs.promises.rename(tmpPath, DB_PATH);
+	await fs.promises.rename(tmpPath, dbPath);
 }
 
 /** 进程内 promise 链，串行化所有写操作，避免并发写互相覆盖。 */

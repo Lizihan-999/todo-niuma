@@ -33,7 +33,7 @@ const DEFAULT_TEXT_MODEL = 'qwen-plus';
 const DEFAULT_VISION_MODEL = 'qwen-vl-plus';
 
 /** 军师人设：固定 system 消息，保证输出契约稳定 */
-const SYSTEM_PROMPT = '你是「牛马军师」，只输出合法 JSON，绝不输出多余文字。';
+export const SYSTEM_PROMPT = '你是「牛马军师」，只输出合法 JSON，绝不输出多余文字。';
 
 /** 文本调用 20 秒 / 视觉调用 25 秒（函数时长上限 300 秒，预算充裕） */
 export const TEXT_TIMEOUT_MS = 20_000;

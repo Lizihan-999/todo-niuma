@@ -1,6 +1,12 @@
+﻿import { VueQueryPlugin } from '@tanstack/vue-query';
 import { createApp } from 'vue';
 
 import App from './App.vue';
+import { queryClient } from './lib/queryClient';
 import './styles/memphis.css';
 
-createApp(App).mount('#app');
+const app = createApp(App);
+
+app.use(VueQueryPlugin, { queryClient });
+
+app.mount('#app');

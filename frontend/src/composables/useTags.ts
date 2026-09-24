@@ -1,16 +1,36 @@
-import { ref } from 'vue';
+﻿import { computed, ref } from 'vue';
+
+import { useMutation, useQuery } from '@tanstack/vue-query';
 
 import type { Tag, TagCreateInput, TagUpdateInput } from '@todo/shared';
 
 import { tagApi } from '@/api/client';
+import { queryClient } from '@/lib/queryClient';
+
+const TAGS_KEY = ['tags'] as const;
 
 function messageOf(err: unknown): string {
 	return err instanceof Error && err.message ? err.message : '标签操作翻车了';
 }
 
 export function useTags() {
-	const tags = ref<Tag[]>([]);
-	const loading = ref(false);
+	// --- Query：标签列表（手动触发，与原 fetchTags() 语义一致） ---
+	const { data, isFetching, refetch } = useQuery(
+		{
+			queryKey: TAGS_KEY,
+			queryFn: () => tagApi.list(),
+			enabled: false,
+			staleTime: 0,
+			gcTime: 0,
+			retry: false,
+		},
+		queryClient,
+	);
+
+	/** 对外暴露的标签列表：与原版 Ref<Tag[]> 类型一致 */
+	const tags = computed((): Tag[] => data.value ?? []);
+	/** 加载态：映射自 Vue Query 的 isFetching */
+	const loading = computed((): boolean => isFetching.value);
 	const error = ref('');
 	/** 当前筛选标签 */
 	const activeTagId = ref<string | undefined>(undefined);
@@ -20,19 +40,16 @@ export function useTags() {
 
 	async function fetchTags(): Promise<void> {
 		const seq = ++fetchSeq;
-		loading.value = true;
 		error.value = '';
 		try {
-			const list = await tagApi.list();
+			const result = await refetch();
 			// 竞态守卫：等待期间发生过重置/更新的拉取（如切换账号），旧响应不得写入
 			if (seq !== fetchSeq) return;
-			tags.value = list;
+			if (result.error) throw result.error;
 		} catch (err) {
 			if (seq !== fetchSeq) return;
 			error.value = messageOf(err);
 			throw err;
-		} finally {
-			if (seq === fetchSeq) loading.value = false;
 		}
 	}
 
@@ -42,45 +59,80 @@ export function useTags() {
 	 */
 	function reset(): void {
 		fetchSeq += 1;
-		tags.value = [];
-		loading.value = false;
+		// 取消在途拉取，防止旧账号数据回写缓存
+		void queryClient.cancelQueries({ queryKey: TAGS_KEY });
+		// 清空缓存数据
+		queryClient.setQueryData<Tag[]>(TAGS_KEY, undefined);
 		error.value = '';
 		activeTagId.value = undefined;
 	}
 
+	// --- Mutations ---
+
+	const createMutation = useMutation(
+		{
+			mutationFn: (input: TagCreateInput) => tagApi.create(input),
+			onSuccess: (created) => {
+				queryClient.setQueryData<Tag[]>(TAGS_KEY, (old) => [...(old ?? []), created]);
+			},
+		},
+		queryClient,
+	);
+
 	async function createTag(input: TagCreateInput): Promise<Tag> {
 		error.value = '';
 		try {
-			const created = await tagApi.create(input);
-			tags.value = [...tags.value, created];
-			return created;
+			return await createMutation.mutateAsync(input);
 		} catch (err) {
 			error.value = messageOf(err);
 			throw err;
 		}
 	}
+
+	const updateMutation = useMutation(
+		{
+			mutationFn: ({ id, patch }: { id: string; patch: TagUpdateInput }) => tagApi.update(id, patch),
+			onSuccess: (updated) => {
+				queryClient.setQueryData<Tag[]>(TAGS_KEY, (old) => {
+					if (!old) return old;
+					// 竞态守卫：响应晚到且期间已重置（切换账号）则不回写
+					if (old.some((t) => t.id === updated.id)) {
+						return old.map((t) => (t.id === updated.id ? updated : t));
+					}
+					return old;
+				});
+			},
+		},
+		queryClient,
+	);
 
 	async function updateTag(id: string, patch: TagUpdateInput): Promise<Tag> {
 		error.value = '';
 		try {
-			const updated = await tagApi.update(id, patch);
-			// 竞态守卫：响应晚到且期间已重置（切换账号）则不回写
-			if (tags.value.some((t) => t.id === id)) {
-				tags.value = tags.value.map((t) => (t.id === id ? updated : t));
-			}
-			return updated;
+			return await updateMutation.mutateAsync({ id, patch });
 		} catch (err) {
 			error.value = messageOf(err);
 			throw err;
 		}
 	}
 
+	const removeMutation = useMutation(
+		{
+			mutationFn: (id: string) => tagApi.remove(id),
+			onSuccess: (_data, id) => {
+				if (activeTagId.value === id) activeTagId.value = undefined;
+				queryClient.setQueryData<Tag[]>(TAGS_KEY, (old) =>
+					old ? old.filter((t) => t.id !== id) : old,
+				);
+			},
+		},
+		queryClient,
+	);
+
 	async function removeTag(id: string): Promise<void> {
 		error.value = '';
 		try {
-			await tagApi.remove(id);
-			if (activeTagId.value === id) activeTagId.value = undefined;
-			tags.value = tags.value.filter((t) => t.id !== id);
+			await removeMutation.mutateAsync(id);
 		} catch (err) {
 			error.value = messageOf(err);
 			throw err;
