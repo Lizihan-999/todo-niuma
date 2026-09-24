@@ -1,7 +1,12 @@
+-- pgvector 扩展：embedding vector(1024) 列类型依赖，必须先于任何建表；幂等。
+-- CREATE EXTENSION 既非表也非索引，不影响 8 表 / 7 索引 的防漂移计数与集合比对。
+CREATE EXTENSION IF NOT EXISTS vector;
 CREATE TABLE IF NOT EXISTS users (
   id UUID PRIMARY KEY, username TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  display_name TEXT, motto TEXT, avatar TEXT, dashscope_key_enc TEXT
+  display_name TEXT, motto TEXT, avatar TEXT, dashscope_key_enc TEXT,
+  last_care_at TIMESTAMPTZ,
+  wx_openid VARCHAR(64) UNIQUE
 );
 CREATE TABLE IF NOT EXISTS tags (
   id UUID PRIMARY KEY, user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,

@@ -6,15 +6,21 @@
 	"scripts": {
 		"dev": "vite",
 		"build": "vue-tsc -b && vite build",
-		"preview": "vite preview"
+		"preview": "vite preview",
+		"typecheck": "vue-tsc -b --noEmit",
+		"test": "node --import tsx --test tests/*.test.ts"
 	},
 	"dependencies": {
+		"@tanstack/vue-query": "^5.102.8",
+		"@todo/api-core": "workspace:*",
+		"@vueuse/core": "^14.4.0",
 		"mammoth": "1.12.2",
 		"pdfjs-dist": "6.3.289",
 		"vue": "^3.5.16"
 	},
 	"devDependencies": {
 		"@vitejs/plugin-vue": "^5.2.4",
+		"tsx": "^4.19.4",
 		"typescript": "~5.8.3",
 		"vite": "^6.3.5",
 		"vue-tsc": "^2.2.10"

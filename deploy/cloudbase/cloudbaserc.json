@@ -1,0 +1,26 @@
+﻿{
+  "version": "2.0",
+  "$schema": "https://framework-1258016615.tcloudbaseapp.com/cloudbaserc.json",
+  "envId": "env.ENV_ID",
+  "framework": {
+    "name": "todo-app-backend",
+    "plugins": {
+      "server": {
+        "use": "@cloudbase/framework-plugin-server",
+        "inputs": {
+          "serverPath": "./backend",
+          "dockerfile": "./backend/Dockerfile",
+          "containerPort": 3301,
+          "envVariables": {
+            "DATABASE_URL": "env.DATABASE_URL",
+            "JWT_SECRET": "env.JWT_SECRET",
+            "WX_APPID": "env.WX_APPID",
+            "WX_SECRET": "env.WX_SECRET",
+            "DASHSCOPE_API_KEY": "env.DASHSCOPE_API_KEY",
+            "AI_KEY_ENCRYPTION_SECRET": "env.AI_KEY_ENCRYPTION_SECRET"
+          }
+        }
+      }
+    }
+  }
+}

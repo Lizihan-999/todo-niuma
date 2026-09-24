@@ -1,0 +1,29 @@
+{
+  "name": "牛马待办",
+  "appid": "__UNI__TODO_APP",
+  "description": "牛马待办 - AI 效率助手",
+  "versionName": "1.0.0",
+  "versionCode": "100",
+  "transformPx": false,
+  "mp-weixin": {
+    "appid": "wx_placeholder_appid",
+    "setting": {
+      "urlCheck": false,
+      "es6": true,
+      "enhance": true,
+      "postcss": true,
+      "minified": true
+    },
+    "usingComponents": true,
+    "optimization": {
+      "subPackages": true
+    },
+    "permission": {
+      "scope.userLocation": {
+        "desc": "你的位置信息将用于小程序位置接口的效果展示"
+      }
+    },
+    "__usePrivacyCheck__": true
+  },
+  "vueVersion": "3"
+}

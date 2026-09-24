@@ -1,6 +1,7 @@
 import cookieParser from 'cookie-parser';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { requireAuth } from './auth.js';
+import { env } from './env.js';
 import { createHealthRouter } from './routes/health.js';
 import { createAiRouter } from './routes/ai.js';
 import { createAuthRouter } from './routes/auth.js';
@@ -9,6 +10,10 @@ import { createKbRouter } from './routes/kb.js';
 import { createProfileRouter } from './routes/profile.js';
 import { createTagsRouter } from './routes/tags.js';
 import { createTasksRouter } from './routes/tasks.js';
+import { createWxAuthRouter } from './routes/wx-auth.js';
+import { createUploadRouter } from './routes/upload.js';
+import { createPrivacyRouter } from './routes/privacy.js';
+import { contentSecurityMiddleware } from './middleware/content-security.js';
 import { getDatabaseUrl, withRetry } from './db.js';
 import { JsonRepo, PostgresRepo, type TodoRepo } from './repo.js';
 
@@ -39,20 +44,25 @@ export function createApp(repo: TodoRepo, repoKind: RepoKind = 'json'): express.
 	);
 
 	// 三期知识库路由：鉴权 + 1mb 解析（批量 20 条 × 2000 字），先于全局 100kb 解析
-	app.use('/api/kb', requireAuth, express.json({ limit: '1mb' }), createKbRouter(repo));
+	app.use('/api/kb', requireAuth, express.json({ limit: '1mb' }), contentSecurityMiddleware, createKbRouter(repo));
 
 	// 四期陪伴型 Agent 会话路由：鉴权 + 100kb 解析（仿 kb 挂载模式）
-	app.use('/api/chat', requireAuth, express.json({ limit: '100kb' }), createChatRouter(repo));
+	app.use('/api/chat', requireAuth, express.json({ limit: '100kb' }), contentSecurityMiddleware, createChatRouter(repo));
 
 	app.use(express.json({ limit: '100kb' }));
 
-	// 公开路由：健康检查与登录鉴权本身不需要凭证
+	// 公开路由：隐私政策页面（微信小程序审核需要）、健康检查与登录鉴权
+	app.use('/privacy', createPrivacyRouter());
 	app.use('/api/health', createHealthRouter(repoKind));
 	app.use('/api/auth', createAuthRouter(repo));
+	app.use('/api/auth', createWxAuthRouter());
 
 	// 业务路由：一律前置鉴权，未登录统一 401
-	app.use('/api/tasks', requireAuth, createTasksRouter(repo));
+	app.use('/api/tasks', requireAuth, contentSecurityMiddleware, createTasksRouter(repo));
 	app.use('/api/tags', requireAuth, createTagsRouter(repo));
+
+	// 文件上传路由：鉴权 + multer multipart（不走 JSON body 解析）
+	app.use('/api', requireAuth, createUploadRouter(repo));
 
 	// /api 下未匹配的路由统一 404
 	app.use('/api', (_req: Request, res: Response) => {
@@ -94,7 +104,7 @@ function createRefuseRepo(): TodoRepo {
 
 /** 是否运行在托管生产环境（Vercel 运行时注入 VERCEL=1 且 NODE_ENV=production） */
 function isProductionRuntime(): boolean {
-	return process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
+	return env.NODE_ENV === 'production' || env.VERCEL === '1';
 }
 
 /**
@@ -106,13 +116,13 @@ function isProductionRuntime(): boolean {
  * 4. 无连接串且非生产 → JsonRepo 本地兜底。
  */
 function createDefaultRepo(): { repo: TodoRepo; kind: RepoKind } {
-	if (process.env.REPO_MODE === 'json') {
+	if (env.REPO_MODE === 'json') {
 		return { repo: new JsonRepo(), kind: 'json' };
 	}
 	if (getDatabaseUrl()) {
 		return { repo: new PostgresRepo(), kind: 'postgres' };
 	}
-	if (process.env.REPO_MODE === 'postgres' || isProductionRuntime()) {
+	if (env.REPO_MODE === 'postgres' || isProductionRuntime()) {
 		console.error(
 			'[app] 未找到云库连接串（DATABASE_URL/POSTGRES_URL_NON_POOLING/DATABASE_URL_UNPOOLED），生产环境拒绝回退本地存储',
 		);
@@ -127,7 +137,13 @@ function createDefaultRepo(): { repo: TodoRepo; kind: RepoKind } {
  * 否则会拖死三期既有端点（它们不依赖 seq 列）。
  */
 function schemaSelfCheck(): void {
-	if (!getDatabaseUrl()) return; // 无云库（JsonRepo 模式）不检
+	// F-1 门禁修复：无云库 **或** 显式 REPO_MODE=json（本地/调试逃生门）都直接返回、绝不自检。
+	// 根因：本函数在 app.ts 模块顶层被调用（server.ts import 即触发），原门禁只有 `!getDatabaseUrl()`、
+	// 与 REPO_MODE 无关；而 Node `--env-file` 不会清空进程环境里已存在的同名变量，
+	// 于是 shell 已导出 DATABASE_URL 时，即便 dev:local 走 JsonRepo，这里仍会对该连接串发一次真实只读查询。
+	// 追加 REPO_MODE==='json' 短路后，本地/调试模式零连接尝试。
+	// 生产安全：生产 REPO_MODE 非 json（NODE_ENV=production / VERCEL=1），门禁与修复前逐字等价、自检照常运行。
+	if (!getDatabaseUrl() || env.REPO_MODE === 'json') return;
 	withRetry(
 		(sql) =>
 			sql`SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'chat_messages' AND column_name = 'seq'`,

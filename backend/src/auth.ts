@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { SignJWT, jwtVerify } from 'jose';
+import { env } from './env.js';
 
 /** 登录凭证 cookie 名（前后端约定） */
 export const AUTH_COOKIE_NAME = 'token';
@@ -12,7 +13,7 @@ const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
  * 例如纯健康检查场景），只在真正签发/校验时缺失才抛出清晰错误。
  */
 function getSecret(): Uint8Array {
-	const secret = process.env.JWT_SECRET;
+	const secret = env.JWT_SECRET;
 	if (!secret) {
 		throw new Error('服务端缺少 JWT_SECRET 环境变量，无法签发/校验登录凭证');
 	}
@@ -68,11 +69,12 @@ export function clearAuthCookie(res: Response): void {
 }
 
 /**
- * 鉴权中间件：从 req.cookies.token 解析并验签，
+ * 鉴权中间件：优先从 req.cookies.token 解析，兜底从 Authorization: Bearer 解析。
  * 成功挂 (req as any).userId / (req as any).username；失败/缺失统一 401。
  */
 export function requireAuth(req: Request, res: Response, next: NextFunction): void {
-	const token = (req.cookies as Record<string, string> | undefined)?.[AUTH_COOKIE_NAME];
+	const token = (req.cookies as Record<string, string> | undefined)?.[AUTH_COOKIE_NAME]
+		?? req.headers.authorization?.replace(/^Bearer\s+/i, '');
 	if (typeof token !== 'string' || token === '') {
 		res.status(401).json({ error: '登录已失效，请重新登录' });
 		return;

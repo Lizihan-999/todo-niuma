@@ -5,21 +5,39 @@
 	"type": "module",
 	"scripts": {
 		"dev": "tsx watch --env-file=.env src/server.ts",
-		"test": "node --import tsx --test tests/*.test.ts",
-		"migrate": "tsx scripts/init-schema.ts"
+		"dev:local": "tsx watch --env-file=local-test.env src/server.ts",
+		"test": "node --import tsx --import ./tests/_isolate-db.ts --test tests/*.test.ts",
+		"typecheck": "tsc --noEmit",
+		"migrate": "tsx scripts/init-schema.ts",
+		"migrate:dry": "tsx scripts/init-schema.ts --dry-run",
+		"db:generate": "drizzle-kit generate",
+		"db:migrate": "drizzle-kit migrate",
+		"db:push": "drizzle-kit push",
+		"db:studio": "drizzle-kit studio",
+		"db:introspect": "drizzle-kit pull"
 	},
 	"dependencies": {
+		"@ai-sdk/openai": "^4.0.67",
 		"@neondatabase/serverless": "^1.1.0",
 		"@todo/shared": "workspace:*",
+		"ai": "^7.0.102",
 		"bcryptjs": "^3.0.3",
 		"cookie-parser": "^1.4.7",
+		"drizzle-orm": "^0.45.2",
 		"express": "^5.1.0",
-		"jose": "^6.2.10"
+		"jose": "^6.2.10",
+		"mammoth": "1.12.2",
+		"multer": "^2.4.0",
+		"pdf-parse": "^2.4.5",
+		"zod": "^4.6.5"
 	},
 	"devDependencies": {
 		"@types/cookie-parser": "^1.4.10",
 		"@types/express": "^5.0.3",
+		"@types/multer": "^2.2.0",
 		"@types/node": "^22.15.0",
+		"@types/pdf-parse": "^1.1.5",
+		"drizzle-kit": "^0.31.10",
 		"tsx": "^4.19.4",
 		"typescript": "^5.8.3"
 	}
