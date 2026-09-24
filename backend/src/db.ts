@@ -1,4 +1,5 @@
 import { neon, type NeonQueryFunction } from '@neondatabase/serverless';
+import { env } from './env.js';
 
 /**
  * 阶段 1 占位用户：tags/tasks 的 user_id 外键指向 users 表，
@@ -8,10 +9,11 @@ export const LOCAL_USER_ID = '00000000-0000-0000-0000-000000000001';
 
 /** 连接串优先级：非池化 → 非池化别名 → 池化兜底 */
 export function getDatabaseUrl(): string | undefined {
+	// 任务 #79：改读 env.ts 校验后的静态快照；?? 优先级与空串透传语义与改造前逐字一致
 	return (
-		process.env.POSTGRES_URL_NON_POOLING ??
-		process.env.DATABASE_URL_UNPOOLED ??
-		process.env.DATABASE_URL
+		env.POSTGRES_URL_NON_POOLING ??
+		env.DATABASE_URL_UNPOOLED ??
+		env.DATABASE_URL
 	);
 }
 

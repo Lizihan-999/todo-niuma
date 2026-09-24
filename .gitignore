@@ -8,3 +8,26 @@ backend/data/
 
 .vercel
 .env*
+private.*.key
+
+# arch visualization artifacts (generated on demand, not committed)
+docs/arch/*.svg
+docs/arch/*.html
+docs/arch/*.mmd
+docs/arch/*.dot
+
+# turborepo local cache
+.turbo
+
+# playwright e2e artifacts (task #84)
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# local test env (may contain secrets - never commit)
+backend/local-test.env
+*.local.env
+
+# temporary review diff artifact
+.review-diff.txt

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { env } from '../env.js';
 
 /**
  * 健康检查。附加运维字段（任务 #24 引入，无害保留）：
@@ -14,9 +15,9 @@ export function createHealthRouter(repoKind: 'postgres' | 'json' | 'none'): Rout
 			status: 'ok',
 			repo: repoKind,
 			env: {
-				DATABASE_URL: Boolean(process.env.DATABASE_URL),
-				POSTGRES_URL_NON_POOLING: Boolean(process.env.POSTGRES_URL_NON_POOLING),
-				DATABASE_URL_UNPOOLED: Boolean(process.env.DATABASE_URL_UNPOOLED),
+				DATABASE_URL: Boolean(env.DATABASE_URL),
+				POSTGRES_URL_NON_POOLING: Boolean(env.POSTGRES_URL_NON_POOLING),
+				DATABASE_URL_UNPOOLED: Boolean(env.DATABASE_URL_UNPOOLED),
 			},
 		});
 	});

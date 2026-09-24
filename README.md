@@ -108,14 +108,27 @@ corepack pnpm dev:frontend
 > 每次部署前 **必须** 先执行数据库迁移，确保 schema 与代码同步：
 >
 > ```powershell
-> # 1. 迁移（幂等，可重复执行）
-> corepack pnpm --filter backend migrate
+> # 0. 干跑预览（只按顺序打印将要执行的 DDL/DML 清单，绝不连接数据库；可随时安全运行）
+> corepack pnpm --filter backend migrate:dry
+>
+> # 1. 迁移（幂等，可重复执行）——写入门禁：必须显式 MIGRATE_ALLOW_PROD=1 才会连接并写入配置好的库
+> #    缺该标志时脚本在建立任何 DB 连接之前就拒绝并 exit(1)（打印目标 host/db 供人工核对，绝不打印凭据）
+> $env:MIGRATE_ALLOW_PROD="1"; corepack pnpm --filter backend migrate
 >
 > # 2. 前端构建
 > corepack pnpm --filter @todo/frontend build
 >
 > # 3. 部署到生产环境
 > vercel --prod
+> ```
+>
+> Linux / bash（CI 流水线）等价写法：
+>
+> ```bash
+> # 干跑预览（不连接数据库）
+> corepack pnpm --filter backend migrate:dry
+> # 迁移（显式授权门禁；置于 deploy 之前）
+> MIGRATE_ALLOW_PROD=1 corepack pnpm --filter backend migrate
 > ```
 >
 > **已登记的迁移项**（全部落在 `backend/scripts/init-schema.ts`，逐条独立 tagged template，幂等、可重复执行）：
@@ -133,8 +146,30 @@ corepack pnpm dev:frontend
 > 若跳过 migrate 直接部署，新增列（如 `chat_messages.seq`）在生产库缺失，
 > 相关端点将产生不可预期的查询错误。后端启动时仅 console.error 告警、不阻断服务，
 > 但功能会降级——务必在 CI/CD 流水线中将 migrate 步骤置于 deploy 之前。
+>
+> **⚠️ 改 schema.sql 必须同批更新脚本期望结构**：`init-schema.ts` 的内容级防漂移守卫**先于 dry-run 与门禁运行**。
+> 任何对 `backend/schema.sql` 的表 / 索引 / 关键列（如 `embedding vector(1024)`）改动，都必须在**同一批改动**里同步更新
+> 脚本内的 `EXPECTED_TABLES` / `EXPECTED_INDEXES` / `EXPECTED_EMBEDDING_DIM` / `EXPECTED_EMBEDDING_TABLES`，
+> 否则守卫检测到内容分叉会 `exit(1)`——连 `migrate:dry` 也会被一并阻断（fail-closed）。
 
 Vercel 会自动识别 `vercel.json` 中的多服务声明，分别构建 frontend（Vite）和 backend（Serverless Function）。
+
+### 迁移干跑（dry-run）、生产写入门禁与回滚
+
+**权威 DDL 源与内容级防漂移守卫**：`backend/schema.sql` 是唯一权威 DDL 源。`init-schema.ts` 在**建立任何 DB 连接之前**解析它，提取表名集合、索引名集合（含每个索引的目标表）与关键列类型不变量（`kb_items.embedding` / `user_memories.embedding` 必须为 `vector(1024)`），与脚本内声明的期望结构逐项比对。任何内容分叉（表 / 索引被改名或增删、索引目标表漂移、关键列类型被改、缺少 `CREATE EXTENSION vector`、`users.last_care_at` 未声明）都会 `exit(1)` 并给出清晰信息——不再仅在数量变化时才报错。实际执行仍是脚本内逐条硬编码的 tagged template（该环境下 `sql.unsafe()` 静默不落库，故不改执行方式）。
+
+**干跑（零 DB 交互）**：`corepack pnpm --filter backend migrate:dry`（等价于 `tsx scripts/init-schema.ts --dry-run`，或设环境变量 `MIGRATE_DRY_RUN=1`）只按顺序打印将要执行的 DDL/DML 清单，随后退出——**不解析连接串、不建立 neon 连接、不执行任何查询或自检 SELECT**，因此对生产库零交互，可随时安全运行以预览迁移内容。
+
+**生产写入门禁（显式 opt-in）**：真实迁移指向配置好的（生产）Neon 库。缺少环境变量 `MIGRATE_ALLOW_PROD=1` 时，脚本在**建立任何 DB 连接之前**就拒绝并 `exit(1)`，并打印目标的非密钥信息（从连接串解析出的 `host` + `db` 名）供人工核对，**绝不打印密码 / 凭据**。采用非交互环境变量而非交互式 confirm，是为了不阻断 CI/CD 自动化：在流水线中把 `MIGRATE_ALLOW_PROD=1` 与 `migrate` 步骤置于 `deploy` 之前即可。连接串解析优先级为 `POSTGRES_URL_NON_POOLING` → `DATABASE_URL_UNPOOLED` → `DATABASE_URL`。
+
+**回滚 / 恢复**：本项目 DDL **全部为加性且幂等**（`CREATE ... IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS`），不提供 down-migration 框架。
+
+- **恢复路径**：迁移中断或怀疑未落库时，直接**重放** `migrate`（仍需 `MIGRATE_ALLOW_PROD=1`）即可——所有语句幂等，重复执行安全。
+- **手动回滚**（仅在确需撤销某次加性变更时；务必先备份，并显式授权后手动连库执行）：
+    - 撤销新增列：`ALTER TABLE <表> DROP COLUMN IF EXISTS <列>;`（如 `ALTER TABLE tasks DROP COLUMN IF EXISTS recurrence;`）
+    - 撤销新增索引：`DROP INDEX IF EXISTS <索引名>;`（如 `DROP INDEX IF EXISTS idx_task_completions_user_day;`）
+    - 撤销新增表：`DROP TABLE IF EXISTS <表> CASCADE;`（会级联删除其索引 / 约束，谨慎）
+    - 回滚后须同步更新 `schema.sql` 与 `init-schema.ts` 的期望结构，否则内容级守卫会在下次 `migrate` 时 `exit(1)`。
 
 ### 环境变量清单
 
@@ -143,6 +178,7 @@ Vercel 会自动识别 `vercel.json` 中的多服务声明，分别构建 fronte
 | 变量名 | 用途 |
 | --- | --- |
 | `POSTGRES_URL_NON_POOLING` | 数据库直连串（优先） |
+| `DATABASE_URL_UNPOOLED` | 数据库非池化直连串（回退顺序：`POSTGRES_URL_NON_POOLING` → `DATABASE_URL_UNPOOLED` → `DATABASE_URL`） |
 | `DATABASE_URL` | 数据库连接串（兼容回退） |
 | `JWT_SECRET` | 用户会话 JWT 签名密钥 |
 | `AI_KEY_ENCRYPTION_SECRET` | 用户自带百炼 Key 的加密密钥 |
@@ -159,6 +195,8 @@ Vercel 会自动识别 `vercel.json` 中的多服务声明，分别构建 fronte
 | `NEON_AUTH_BASE_URL` | Neon Auth 服务地址 |
 | `VITE_NEON_AUTH_URL` | 前端 Neon Auth URL |
 | `PORT` | 后端监听端口（默认 3301） |
+| `MIGRATE_ALLOW_PROD` | 迁移写入门禁：设为 `1` 才允许 `migrate` 连接并写入配置好的（生产）库。**仅迁移期、deploy 前临时设置，切勿写入 `backend/.env`**（脚本已列为 runtime-only，不从 .env 回灌，防门禁被静默旁路） |
+| `MIGRATE_DRY_RUN` | 设为 `1` 等价于 `migrate:dry`（只打印 DDL/DML 预览、不连接数据库）。同为 runtime-only，**切勿写入 `.env`** |
 
 ### `maxDuration` 说明
 

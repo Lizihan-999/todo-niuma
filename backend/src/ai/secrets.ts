@@ -5,6 +5,7 @@
  * - 接口永不回显明文，日志不拼 key
  */
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { env } from '../env.js';
 
 /** 与 app.ts 的 ApiError 同构：被统一错误中间件收敛为 { error, code? } */
 export interface SecretError extends Error {
@@ -19,7 +20,7 @@ const IV_BYTES = 12;
 
 /** 惰性获取加密主密钥：缺失时抛 503 语义错误（请求期才检查，模块加载零副作用） */
 function getMasterKey(): Buffer {
-	const secret = process.env.AI_KEY_ENCRYPTION_SECRET;
+	const secret = env.AI_KEY_ENCRYPTION_SECRET;
 	if (!secret) {
 		const err: SecretError = new Error('服务端的钥匙柜还没配好（AI_KEY_ENCRYPTION_SECRET），暂时存不了你的钥匙');
 		err.status = 503;
@@ -44,7 +45,7 @@ export function encryptKey(plain: string): string {
  */
 export function decryptKey(cipherText: string | null | undefined): string | null {
 	if (typeof cipherText !== 'string' || !cipherText.startsWith(CIPHER_PREFIX)) return null;
-	const secret = process.env.AI_KEY_ENCRYPTION_SECRET;
+	const secret = env.AI_KEY_ENCRYPTION_SECRET;
 	if (!secret) return null;
 	try {
 		const [, ivHex, tagHex, dataHex] = cipherText.split(':');

@@ -1,0 +1,49 @@
+{
+	// knip 配置（JSONC，支持注释）。文档: https://knip.dev/reference/configuration
+	"$schema": "https://unpkg.com/knip@latest/schema.json",
+
+	// 文件内部自用的导出不计为「未使用导出」，减少误报
+	"ignoreExportsUsedInFile": true,
+
+	// 说明：shared / packages/api-core 的入口即 knip 默认的 src/index.ts，无需显式声明；
+	// backend/frontend 的 server.ts / main.ts 亦被 knip 默认入口覆盖，此处仅补充非默认的入口。
+	"workspaces": {
+		// 仓库根：架构可视化脚本作为入口
+		".": {
+			"entry": ["scripts/*.ts"]
+		},
+		"backend": {
+			"entry": ["src/app.ts", "scripts/*.ts", "tests/*.ts"]
+		},
+		"frontend": {
+			"entry": ["index.html", "tests/*.ts"]
+		},
+
+		// uni-app 小程序端需要特殊处理：
+		// 1) "vite": false —— 关闭 Vite 插件。否则 knip 会执行 vite.config.ts 中的
+		//    @dcloudio/vite-plugin-uni，它以仓库根为 cwd 去读 src/manifest.json 而 ENOENT 崩溃；
+		//    跨包 alias（@todo/shared、@todo/api-core）已由 miniprogram/tsconfig.json 的 paths 覆盖，无需 Vite 插件。
+		// 2) 页面/分包由 src/pages.json 声明而非 import，knip 无法静态追踪，
+		//    故把 pages / subpkg-* / components / App.vue 全部登记为入口，避免被误报为「未使用文件」。
+		// 3) @dcloudio/uni-* 平台运行时依赖不会出现在 import 语句中，列入 ignoreDependencies
+		//    （vite-plugin-uni、types 能被 knip 经 vite.config/tsconfig 感知，无需忽略）。
+		"packages/miniprogram": {
+			"vite": false,
+			"entry": [
+				"src/main.ts",
+				"src/App.vue",
+				"src/pages/**/*.vue",
+				"src/subpkg-*/**/*.vue",
+				"src/components/**/*.vue"
+			],
+			"project": ["src/**/*.{ts,vue}"],
+			"ignoreDependencies": [
+				"@dcloudio/uni-app-plus",
+				"@dcloudio/uni-components",
+				"@dcloudio/uni-h5",
+				"@dcloudio/uni-mp-weixin",
+				"@dcloudio/uni-cli-shared"
+			]
+		}
+	}
+}
