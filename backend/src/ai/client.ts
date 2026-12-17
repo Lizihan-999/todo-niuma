@@ -33,7 +33,7 @@ const DEFAULT_TEXT_MODEL = 'qwen-plus';
 const DEFAULT_VISION_MODEL = 'qwen-vl-plus';
 
 /** 军师人设：固定 system 消息，保证输出契约稳定 */
-const SYSTEM_PROMPT = '你是「牛马军师」，只输出合法 JSON，绝不输出多余文字。';
+export const SYSTEM_PROMPT = '你是「牛马军师」，只输出合法 JSON，绝不输出多余文字。';
 
 /** 文本调用 20 秒 / 视觉调用 25 秒（函数时长上限 300 秒，预算充裕） */
 export const TEXT_TIMEOUT_MS = 20_000;
@@ -348,12 +348,14 @@ export interface UsageInfo {
 }
 
 export interface ChatToolsOutcome {
+	model: string;
 	content: string;
 	toolCalls: ParsedToolCall[];
 	usage?: UsageInfo;
 }
 
 export interface ChatPlainOutcome {
+	model: string;
 	content: string;
 	usage?: UsageInfo;
 }
@@ -397,9 +399,8 @@ function extractUsage(data: unknown): UsageInfo | undefined {
 
 /** 提取首条消息的正文 + 工具调用；arguments 非法 JSON 降级空对象（由工具校验环节回错让模型修正） */
 function extractToolOutcome(data: unknown): { content: string; toolCalls: ParsedToolCall[] } {
-	const message = (data as { choices?: Array<{ message?: Record<string, unknown> }> })?.choices?.[
-		0
-	]?.message;
+	const message = (data as { choices?: Array<{ message?: Record<string, unknown> }> })
+		?.choices?.[0]?.message;
 	const content = typeof message?.content === 'string' ? message.content : '';
 	const rawCalls = Array.isArray(message?.tool_calls)
 		? (message!.tool_calls as Array<Record<string, unknown>>)
@@ -448,7 +449,9 @@ async function callChatStructured(
 	let lastStatus = 0;
 	let lastDetail = '';
 	for (let attempt = 0; attempt < 2; attempt += 1) {
+		if (opts.signal?.aborted) break;
 		if (attempt > 0) await sleep(RETRY_BACKOFF_MS);
+		if (opts.signal?.aborted) break;
 		let res: Response;
 		try {
 			res = await fetch(`${baseUrl}/chat/completions`, {
@@ -461,6 +464,7 @@ async function callChatStructured(
 				signal: withTimeout(opts.signal, timeoutMs),
 			});
 		} catch (cause) {
+			if (opts.signal?.aborted) throw cause;
 			// 超时/网络错误也走一次重试；仍失败则抛 504 语义
 			if (attempt === 0) {
 				lastStatus = 408;
@@ -501,17 +505,18 @@ export async function chatTools(
 	tools: ChatToolDef[],
 	opts: AgentCallOptions = {},
 ): Promise<ChatToolsOutcome> {
+	const model = opts.model ?? getAgentLoopModel();
 	const data = await callChatStructured(
 		apiKey,
 		messages,
-		opts,
+		{ ...opts, model },
 		getAgentLoopModel(),
 		TEXT_TIMEOUT_MS,
 		tools.length > 0 ? { tools } : {},
 	);
 	const { content, toolCalls } = extractToolOutcome(data);
 	const usage = extractUsage(data);
-	return { content, toolCalls, ...(usage ? { usage } : {}) };
+	return { model, content, toolCalls, ...(usage ? { usage } : {}) };
 }
 
 /** 自由对话（非 JSON 模式）：不注入旧 SYSTEM_PROMPT，返回正文 + usage */
@@ -520,17 +525,18 @@ export async function chatPlain(
 	messages: AgentChatMessage[],
 	opts: AgentCallOptions = {},
 ): Promise<ChatPlainOutcome> {
+	const model = opts.model ?? getDefaultTextModel();
 	const data = await callChatStructured(
 		apiKey,
 		messages,
-		opts,
+		{ ...opts, model },
 		getDefaultTextModel(),
 		TEXT_TIMEOUT_MS,
 		{},
 	);
 	const content = extractContent(data);
 	const usage = extractUsage(data);
-	return { content, ...(usage ? { usage } : {}) };
+	return { model, content, ...(usage ? { usage } : {}) };
 }
 
 /**
@@ -559,7 +565,9 @@ export async function chatStream(
 	let lastStatus = 0;
 	let lastDetail = '';
 	for (let attempt = 0; attempt < 2; attempt += 1) {
+		if (opts.signal?.aborted) break;
 		if (attempt > 0) await sleep(RETRY_BACKOFF_MS);
+		if (opts.signal?.aborted) break;
 		let res: Response;
 		try {
 			res = await fetch(`${baseUrl}/chat/completions`, {
@@ -572,6 +580,7 @@ export async function chatStream(
 				signal: withTimeout(opts.signal, timeoutMs),
 			});
 		} catch (cause) {
+			if (opts.signal?.aborted) throw cause;
 			if (!emitted && attempt === 0) {
 				lastStatus = 408;
 				lastDetail = cause instanceof Error ? cause.message : String(cause);
@@ -599,53 +608,71 @@ export async function chatStream(
 		let content = '';
 		let usage: UsageInfo | undefined;
 		let done = false;
+		const processLine = (rawLine: string): void => {
+			const line = rawLine.trim();
+			if (line === '' || !line.startsWith('data:')) return;
+			const payload = line.slice(5).trim();
+			if (payload === '[DONE]') {
+				done = true;
+				return;
+			}
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(payload);
+			} catch {
+				return;
+			}
+			const frame = parsed as {
+				choices?: Array<{ delta?: { content?: unknown } }>;
+				usage?: unknown;
+			};
+			const frameUsage = extractUsage(frame);
+			if (frameUsage) usage = frameUsage;
+			const delta = frame.choices?.[0]?.delta?.content;
+			if (typeof delta === 'string' && delta !== '') {
+				emitted = true;
+				content += delta;
+				onDelta(delta);
+			}
+		};
 		try {
 			while (!done) {
 				const piece = await reader.read();
-				if (piece.done) break;
+				if (piece.done) {
+					buffer += decoder.decode();
+					if (buffer.trim() !== '') processLine(buffer);
+					buffer = '';
+					break;
+				}
 				buffer += decoder.decode(piece.value, { stream: true });
 				let newline = buffer.indexOf('\n');
-				while (newline !== -1) {
-					const line = buffer.slice(0, newline).trim();
+				while (newline !== -1 && !done) {
+					const rawLine = buffer.slice(0, newline);
 					buffer = buffer.slice(newline + 1);
 					newline = buffer.indexOf('\n');
-					// 空行/注释行（: ping）/非 data 行直接跳过
-					if (line === '' || !line.startsWith('data:')) continue;
-					const payload = line.slice(5).trim();
-					if (payload === '[DONE]') {
-						done = true;
-						break;
-					}
-					let parsed: unknown;
-					try {
-						parsed = JSON.parse(payload);
-					} catch {
-						continue; // 畸形分片跳过，不中断整流
-					}
-					const frame = parsed as {
-						choices?: Array<{ delta?: { content?: unknown } }>;
-						usage?: unknown;
-					};
-					const frameUsage = extractUsage(frame);
-					if (frameUsage) usage = frameUsage;
-					const delta = frame.choices?.[0]?.delta?.content;
-					if (typeof delta === 'string' && delta !== '') {
-						emitted = true;
-						content += delta;
-						onDelta(delta);
-					}
+					processLine(rawLine);
 				}
 			}
 		} catch (cause) {
 			// 中途断流：已吐增量 → 优雅截断返回既有内容；颗粒无收 → 抛 504 语义
-			if (content !== '') return { content, ...(usage ? { usage } : {}) };
+			if (content !== '') return { model, content, ...(usage ? { usage } : {}) };
 			const err: AiError = new Error(
-				`军师流式断片了：${cause instanceof Error ? cause.message : String(cause)}`.slice(0, 200),
+				`军师流式断片了：${cause instanceof Error ? cause.message : String(cause)}`.slice(
+					0,
+					200,
+				),
 			);
 			err.status = 504;
 			throw err;
+		} finally {
+			await reader.cancel().catch(() => undefined);
+			try {
+				reader.releaseLock();
+			} catch {
+				// already released
+			}
 		}
-		return { content, ...(usage ? { usage } : {}) };
+		return { model, content, ...(usage ? { usage } : {}) };
 	}
 	throw upstreamError(lastStatus, lastDetail);
 }

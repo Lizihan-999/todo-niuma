@@ -1,0 +1,18 @@
+/* 全局 CSS 变量 —— 从 frontend memphis 主题提取，适配小程序 */
+page {
+  --yellow: #ffd700;
+  --pink: #ff6ec7;
+  --blue: #2979ff;
+  --green: #00e676;
+  --red: #ff3b3b;
+  --ink: #000;
+  --paper: #fff8e1;
+  --card-bg: #fffdf5;
+  --shadow-hard: 6px 6px 0 var(--ink);
+  --font-display: 'ZCOOL KuaiLe', 'Bungee', 'Comic Sans MS', 'Microsoft YaHei', cursive;
+  --font-body: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+
+  /* 小程序 tabBar 主色 */
+  --tab-active: #FF6B35;
+  --tab-inactive: #999999;
+}

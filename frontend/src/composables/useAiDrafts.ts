@@ -98,7 +98,10 @@ export function useAiDrafts() {
 	/** 合法 = 勾选 且 标题非空 且（若有）截止日期格式正确 */
 	const submittable = computed(() =>
 		drafts.value.filter(
-			(d) => d.checked && d.title.trim() !== '' && (d.dueDate === undefined || DUE_DATE_RE.test(d.dueDate)),
+			(d) =>
+				d.checked &&
+				d.title.trim() !== '' &&
+				(d.dueDate === undefined || DUE_DATE_RE.test(d.dueDate)),
 		),
 	);
 

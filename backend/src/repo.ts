@@ -90,9 +90,16 @@ export interface TodoRepo {
 	setEncryptedAiKey(userId: string, enc: string | null): Promise<void>;
 
 	// 五期：每日任务打卡（单语句 CTE，1 次 Neon 往返完成校验+增删+回传派生结果）
-	setDailyCompletion(userId: string, taskId: string, done: boolean): Promise<DailyCompletionResult>;
+	setDailyCompletion(
+		userId: string,
+		taskId: string,
+		done: boolean,
+	): Promise<DailyCompletionResult>;
 	// 五期：近 N 日有完成记录的去重任务数（供 care doneWeek 使用）
 	countRecentCompletions(userId: string, sinceDay: string): Promise<number>;
+
+	// 账号注销与全量清理
+	deleteAccount(userId: string): Promise<boolean>;
 }
 
 /* -------------------------------- Postgres -------------------------------- */
@@ -103,7 +110,11 @@ type Row = Record<string, unknown>;
 const UNIQUE_VIOLATION = '23505';
 
 function isUniqueViolation(err: unknown): boolean {
-	return typeof err === 'object' && err !== null && (err as { code?: string }).code === UNIQUE_VIOLATION;
+	return (
+		typeof err === 'object' &&
+		err !== null &&
+		(err as { code?: string }).code === UNIQUE_VIOLATION
+	);
 }
 
 /** 计算 streak 窗口的起始日（today - STREAK_WINDOW_DAYS），用于 SQL 的 day > $2 过滤 */
@@ -194,11 +205,13 @@ export class PostgresRepo implements TodoRepo {
 		const pgUser = this.pgUserId(userId);
 		const today = todayBeijing();
 		const wStart = windowStartDay(today);
-		const rows = (await withRetry((sql) => sql`
+		const rows = (await withRetry(
+			(sql) => sql`
 			WITH t AS (SELECT * FROM tasks WHERE user_id = ${pgUser}),
 			     d AS (SELECT task_id, day FROM task_completions WHERE user_id = ${pgUser} AND day > ${wStart})
 			SELECT t.*, d.day FROM t LEFT JOIN d ON d.task_id = t.id ORDER BY t.id, d.day DESC
-		`)) as Row[];
+		`,
+		)) as Row[];
 
 		// 按 task id 分组，把 day 聚成 days 数组
 		const taskMap = new Map<string, { row: Row; days: string[] }>();
@@ -223,13 +236,15 @@ export class PostgresRepo implements TodoRepo {
 	async createTask(userId: string, task: Task): Promise<Task> {
 		// 五期契约（评审修复轮 M3）：每日任务的 tasks.completed 列恒 false、永不写入（真相只在 task_completions），
 		// 与 updateTask 的防御性纵深（忽略 fields.completed）、createTasks 的硬编码 false、JsonRepo.updateTask 同款防线。
-		await withRetry((sql) => sql`
+		await withRetry(
+			(sql) => sql`
 			INSERT INTO tasks (id, user_id, title, description, completed, priority, due_date, tag_ids, recurrence, created_at, updated_at)
 			VALUES (
 				${task.id}, ${this.pgUserId(userId)}, ${task.title}, ${task.description ?? null},
 				${task.recurrence === 'daily' ? false : task.completed}, ${task.priority}, ${task.dueDate ?? null}, ${task.tagIds},
 				${task.recurrence ?? 'once'}, ${task.createdAt}, ${task.updatedAt}
-			)`);
+			)`,
+		);
 		return task;
 	}
 
@@ -249,13 +264,15 @@ export class PostgresRepo implements TodoRepo {
 		const recurrences = inputs.map((t) => t.recurrence ?? 'once');
 		const createdAt = new Date().toISOString();
 		const stamps = inputs.map(() => createdAt);
-		await withRetry((sql) => sql`
+		await withRetry(
+			(sql) => sql`
 			INSERT INTO tasks (id, user_id, title, description, completed, priority, due_date, tag_ids, recurrence, created_at, updated_at)
 			SELECT u.id, ${pgUser}, u.title, u.description, false, u.priority, u.due_date, u.tag_ids::uuid[], u.recurrence, u.created_at, u.created_at
 			FROM unnest(
 				${ids}::uuid[], ${titles}::text[], ${descriptions}::text[], ${priorities}::text[],
 				${dueDates}::text[], ${tagLiterals}::text[], ${recurrences}::text[], ${stamps}::timestamptz[]
-			) AS u(id, title, description, priority, due_date, tag_ids, recurrence, created_at)`);
+			) AS u(id, title, description, priority, due_date, tag_ids, recurrence, created_at)`,
+		);
 		return inputs;
 	}
 
@@ -265,44 +282,51 @@ export class PostgresRepo implements TodoRepo {
 	 * - 防御性纵深：若目标是每日任务，忽略 fields.completed（倒灌陷阱第二道防线）
 	 * - UPDATE...RETURNING 改为 CTE 同时取回 hist days，使 toTask 能正确派生每日字段
 	 */
-	async updateTask(userId: string, taskId: string, fields: TaskUpdateFields): Promise<Task | null> {
-		// ⚠️ 该环境下 sql.unsafe()（HTTP 路径）会静默不落库，故全部走 tagged template（WebSocket 路径）：
-		// 先取当前行，在 JS 侧按 PATCH 语义合并（键存在才更新，null 清除），再整体 UPDATE 并刷新 updated_at
+	async updateTask(
+		userId: string,
+		taskId: string,
+		fields: TaskUpdateFields,
+	): Promise<Task | null> {
 		const pgUser = this.pgUserId(userId);
-		const rows = (await withRetry((sql) => sql`SELECT * FROM tasks WHERE id = ${taskId} AND user_id = ${pgUser}`)) as Row[];
-		if (rows.length === 0) return null;
-		const row = rows[0];
-
-		const title = fields.title !== undefined ? fields.title : (row.title as string);
-		const description = 'description' in fields
-			? fields.description ?? null
-			: ((row.description as string | null) ?? null);
-		// 五期防御性纵深：每日任务的 completed 列恒 false、真相只在 task_completions，
-		// 忽略 fields.completed 避免派生值经 HTTP 回环倒灌写库（Critical 陷阱第二道防线）
-		const targetIsDaily = (row.recurrence as string) === 'daily';
-		const completed = targetIsDaily
-			? (row.completed as boolean)
-			: (fields.completed !== undefined ? fields.completed : (row.completed as boolean));
-		const priority = fields.priority !== undefined ? fields.priority : (row.priority as string);
-		const dueDate = 'dueDate' in fields ? fields.dueDate ?? null : ((row.due_date as string | null) ?? null);
-		const tagIds = fields.tagIds !== undefined ? fields.tagIds : [...((row.tag_ids as string[] | null) ?? [])];
+		const hasTitle = fields.title !== undefined;
+		const titleVal = fields.title ?? '';
+		const hasDesc = 'description' in fields;
+		const descVal = fields.description ?? null;
+		const hasCompleted = fields.completed !== undefined;
+		const completedVal = fields.completed ?? false;
+		const hasPriority = fields.priority !== undefined;
+		const priorityVal = fields.priority ?? 'medium';
+		const hasDueDate = 'dueDate' in fields;
+		const dueDateVal = fields.dueDate ?? null;
+		const hasTagIds = fields.tagIds !== undefined;
+		const tagIdsVal = fields.tagIds ?? [];
 		const updatedAt = new Date().toISOString();
 
-		// CTE：UPDATE + 同时取回完成历史（使 toTask 能正确派生每日字段）
 		const today = todayBeijing();
 		const wStart = windowStartDay(today);
-		const updated = (await withRetry((sql) => sql`
+		const updated = (await withRetry(
+			(sql) => sql`
 			WITH upd AS (
 				UPDATE tasks
-				SET title = ${title}, description = ${description}, completed = ${completed},
-					priority = ${priority}, due_date = ${dueDate}, tag_ids = ${tagIds}, updated_at = ${updatedAt}
+				SET title = CASE WHEN ${hasTitle} THEN ${titleVal} ELSE title END,
+					description = CASE WHEN ${hasDesc} THEN ${descVal} ELSE description END,
+					completed = CASE
+						WHEN recurrence = 'daily' THEN completed
+						WHEN ${hasCompleted} THEN ${completedVal}
+						ELSE completed
+					END,
+					priority = CASE WHEN ${hasPriority} THEN ${priorityVal} ELSE priority END,
+					due_date = CASE WHEN ${hasDueDate} THEN ${dueDateVal} ELSE due_date END,
+					tag_ids = CASE WHEN ${hasTagIds} THEN ${tagIdsVal} ELSE tag_ids END,
+					updated_at = ${updatedAt}
 				WHERE id = ${taskId} AND user_id = ${pgUser}
 				RETURNING *
 			), hist AS (
 				SELECT COALESCE(array_agg(day ORDER BY day DESC), '{}'::text[]) AS days
 				FROM task_completions WHERE task_id = ${taskId} AND user_id = ${pgUser} AND day > ${wStart}
 			)
-			SELECT u.*, h.days FROM upd u CROSS JOIN hist h`)) as Row[];
+			SELECT u.*, h.days FROM upd u CROSS JOIN hist h`,
+		)) as Row[];
 		if (updated.length === 0) return null;
 		const resultRow = updated[0];
 		const days = (resultRow.days as string[] | null) ?? [];
@@ -310,7 +334,10 @@ export class PostgresRepo implements TodoRepo {
 	}
 
 	async deleteTask(userId: string, taskId: string): Promise<boolean> {
-		const rows = (await withRetry((sql) => sql`DELETE FROM tasks WHERE id = ${taskId} AND user_id = ${this.pgUserId(userId)} RETURNING id`)) as Row[];
+		const rows = (await withRetry(
+			(sql) =>
+				sql`DELETE FROM tasks WHERE id = ${taskId} AND user_id = ${this.pgUserId(userId)} RETURNING id`,
+		)) as Row[];
 		return rows.length > 0;
 	}
 
@@ -323,7 +350,11 @@ export class PostgresRepo implements TodoRepo {
 	 * RETURNING 非空即成功（guard_count > 0）；为空则区分 not_found / not_daily。
 	 * 所有 count(*) 加 ::int（HTTP 驱动 bigint 回字符串，惯例见 chat-repo.ts:222、kb-repo.ts:219）。
 	 */
-	async setDailyCompletion(userId: string, taskId: string, done: boolean): Promise<DailyCompletionResult> {
+	async setDailyCompletion(
+		userId: string,
+		taskId: string,
+		done: boolean,
+	): Promise<DailyCompletionResult> {
 		const pgUser = this.pgUserId(userId);
 		const today = todayBeijing();
 		const wStart = windowStartDay(today);
@@ -331,7 +362,8 @@ export class PostgresRepo implements TodoRepo {
 		let rows: Row[];
 		if (done) {
 			// INSERT 路径：guard 确保目标存在且为 daily
-			rows = (await withRetry((sql) => sql`
+			rows = (await withRetry(
+				(sql) => sql`
 				WITH tgt AS (SELECT * FROM tasks WHERE id = ${taskId} AND user_id = ${pgUser}),
 				     guard AS (SELECT 1 AS ok FROM tgt WHERE (SELECT count(*)::int FROM tgt) = 1 AND (SELECT recurrence FROM tgt) = 'daily'),
 				     ins AS (
@@ -346,10 +378,12 @@ export class PostgresRepo implements TodoRepo {
 				     )
 				SELECT t.*, h.days, (SELECT count(*)::int FROM ins) AS ins_count, (SELECT count(*)::int FROM guard) AS guard_count
 				FROM tgt t CROSS JOIN hist h
-			`)) as Row[];
+			`,
+			)) as Row[];
 		} else {
 			// DELETE 路径：guard 确保目标存在且为 daily
-			rows = (await withRetry((sql) => sql`
+			rows = (await withRetry(
+				(sql) => sql`
 				WITH tgt AS (SELECT * FROM tasks WHERE id = ${taskId} AND user_id = ${pgUser}),
 				     guard AS (SELECT 1 AS ok FROM tgt WHERE (SELECT count(*)::int FROM tgt) = 1 AND (SELECT recurrence FROM tgt) = 'daily'),
 				     del AS (
@@ -364,7 +398,8 @@ export class PostgresRepo implements TodoRepo {
 				     )
 				SELECT t.*, h.days, (SELECT count(*)::int FROM del) AS del_count, (SELECT count(*)::int FROM guard) AS guard_count
 				FROM tgt t CROSS JOIN hist h
-			`)) as Row[];
+			`,
+			)) as Row[];
 		}
 
 		// 0 行 → 任务不存在
@@ -391,7 +426,8 @@ export class PostgresRepo implements TodoRepo {
 	 */
 	async countRecentCompletions(userId: string, sinceDay: string): Promise<number> {
 		const pgUser = this.pgUserId(userId);
-		const rows = (await withRetry((sql) => sql`
+		const rows = (await withRetry(
+			(sql) => sql`
 			SELECT count(DISTINCT x.task_id)::int AS n FROM (
 				SELECT tc.task_id FROM task_completions tc
 					JOIN tasks t ON t.id = tc.task_id
@@ -401,20 +437,26 @@ export class PostgresRepo implements TodoRepo {
 				 WHERE t.user_id = ${pgUser} AND t.recurrence <> 'daily' AND t.completed
 				   AND t.updated_at >= now() - interval '7 days'
 			) x
-		`)) as Row[];
+		`,
+		)) as Row[];
 		return rows.length > 0 ? Number(rows[0].n ?? 0) : 0;
 	}
 
 	async listTags(userId: string): Promise<Tag[]> {
-		const rows = (await withRetry((sql) => sql`SELECT * FROM tags WHERE user_id = ${this.pgUserId(userId)} ORDER BY created_at`)) as Row[];
+		const rows = (await withRetry(
+			(sql) =>
+				sql`SELECT * FROM tags WHERE user_id = ${this.pgUserId(userId)} ORDER BY created_at`,
+		)) as Row[];
 		return rows.map(toTag);
 	}
 
 	async createTag(userId: string, tag: Tag): Promise<CreateTagOutcome> {
 		try {
-			await withRetry((sql) => sql`
+			await withRetry(
+				(sql) => sql`
 				INSERT INTO tags (id, user_id, name, color, created_at)
-				VALUES (${tag.id}, ${this.pgUserId(userId)}, ${tag.name}, ${tag.color ?? null}, ${tag.createdAt})`);
+				VALUES (${tag.id}, ${this.pgUserId(userId)}, ${tag.name}, ${tag.color ?? null}, ${tag.createdAt})`,
+			);
 			return { tag, duplicate: false };
 		} catch (err) {
 			if (isUniqueViolation(err)) {
@@ -424,21 +466,28 @@ export class PostgresRepo implements TodoRepo {
 		}
 	}
 
-	async updateTag(userId: string, tagId: string, fields: TagUpdateFields): Promise<UpdateTagOutcome> {
-		// 同 updateTask：全部走 tagged template，先取当前行再合并整体 UPDATE
-		const rows = (await withRetry((sql) => sql`SELECT * FROM tags WHERE id = ${tagId} AND user_id = ${this.pgUserId(userId)}`)) as Row[];
-		if (rows.length === 0) return { duplicate: false };
-		const row = rows[0];
-
-		const name = fields.name !== undefined ? fields.name : (row.name as string);
-		const color = 'color' in fields ? fields.color ?? null : ((row.color as string | null) ?? null);
+	async updateTag(
+		userId: string,
+		tagId: string,
+		fields: TagUpdateFields,
+	): Promise<UpdateTagOutcome> {
+		const hasName = fields.name !== undefined;
+		const nameVal = fields.name ?? '';
+		const hasColor = 'color' in fields;
+		const colorVal = fields.color ?? null;
 
 		try {
-			const updated = (await withRetry((sql) => sql`
-				UPDATE tags SET name = ${name}, color = ${color}
+			const updated = (await withRetry(
+				(sql) => sql`
+				UPDATE tags
+				SET name = CASE WHEN ${hasName} THEN ${nameVal} ELSE name END,
+					color = CASE WHEN ${hasColor} THEN ${colorVal} ELSE color END
 				WHERE id = ${tagId} AND user_id = ${this.pgUserId(userId)}
-				RETURNING *`)) as Row[];
-			return updated.length > 0 ? { tag: toTag(updated[0]), duplicate: false } : { duplicate: false };
+				RETURNING *`,
+			)) as Row[];
+			return updated.length > 0
+				? { tag: toTag(updated[0]), duplicate: false }
+				: { duplicate: false };
 		} catch (err) {
 			if (isUniqueViolation(err)) {
 				return { duplicate: true };
@@ -448,18 +497,29 @@ export class PostgresRepo implements TodoRepo {
 	}
 
 	async deleteTag(userId: string, tagId: string): Promise<boolean> {
-		const rows = (await withRetry((sql) => sql`DELETE FROM tags WHERE id = ${tagId} AND user_id = ${this.pgUserId(userId)} RETURNING id`)) as Row[];
-		if (rows.length === 0) return false;
-		// 删标签后同步从该用户所有任务的 tag_ids 中剔除
-		await withRetry((sql) => sql`UPDATE tasks SET tag_ids = array_remove(tag_ids, ${tagId}) WHERE user_id = ${this.pgUserId(userId)}`);
-		return true;
+		const pgUser = this.pgUserId(userId);
+		const rows = (await withRetry(
+			(sql) => sql`
+			WITH del AS (
+				DELETE FROM tags WHERE id = ${tagId} AND user_id = ${pgUser} RETURNING id
+			), upd AS (
+				UPDATE tasks
+				SET tag_ids = array_remove(tag_ids, ${tagId}),
+					updated_at = now()
+				WHERE user_id = ${pgUser} AND EXISTS (SELECT 1 FROM del)
+			)
+			SELECT id FROM del`,
+		)) as Row[];
+		return rows.length > 0;
 	}
 
 	async findUserByUsername(username: string): Promise<StoredUser | null> {
 		// 显式列清单：不带出 avatar / dashscope_key_enc（大字段与密文不进鉴权路径）
-		const rows = (await withRetry((sql) => sql`
+		const rows = (await withRetry(
+			(sql) => sql`
 			SELECT id, username, password_hash, created_at
-			FROM users WHERE username = ${username}`)) as Row[];
+			FROM users WHERE username = ${username}`,
+		)) as Row[];
 		if (rows.length === 0) return null;
 		const row = rows[0];
 		return {
@@ -472,10 +532,12 @@ export class PostgresRepo implements TodoRepo {
 
 	async createUser(username: string, passwordHash: string): Promise<StoredUser> {
 		const id = randomUUID();
-		const rows = (await withRetry((sql) => sql`
+		const rows = (await withRetry(
+			(sql) => sql`
 			INSERT INTO users (id, username, password_hash)
 			VALUES (${id}, ${username}, ${passwordHash})
-			RETURNING id, username, password_hash, created_at`)) as Row[];
+			RETURNING id, username, password_hash, created_at`,
+		)) as Row[];
 		const row = rows[0];
 		return {
 			id: row.id as string,
@@ -486,9 +548,11 @@ export class PostgresRepo implements TodoRepo {
 	}
 
 	async getProfile(userId: string): Promise<ProfileView | null> {
-		const rows = (await withRetry((sql) => sql`
+		const rows = (await withRetry(
+			(sql) => sql`
 			SELECT display_name, motto, avatar IS NOT NULL AS has_avatar
-			FROM users WHERE id = ${this.pgUserId(userId)}`)) as Row[];
+			FROM users WHERE id = ${this.pgUserId(userId)}`,
+		)) as Row[];
 		if (rows.length === 0) return null;
 		const row = rows[0];
 		return {
@@ -499,46 +563,89 @@ export class PostgresRepo implements TodoRepo {
 	}
 
 	async getAvatar(userId: string): Promise<string | null> {
-		const rows = (await withRetry((sql) => sql`
-			SELECT avatar FROM users WHERE id = ${this.pgUserId(userId)}`)) as Row[];
+		const rows = (await withRetry(
+			(sql) => sql`
+			SELECT avatar FROM users WHERE id = ${this.pgUserId(userId)}`,
+		)) as Row[];
 		if (rows.length === 0) return null;
 		return (rows[0].avatar as string | null) ?? null;
 	}
 
 	async updateProfile(userId: string, fields: ProfileUpdateFields): Promise<ProfileView | null> {
-		// 同 updateTask 模式：先取当前行，在 JS 侧按 PATCH 语义合并（键存在才更新，null 清除），再整体 UPDATE
 		const pgUser = this.pgUserId(userId);
-		const rows = (await withRetry((sql) => sql`
-			SELECT display_name, motto, avatar FROM users WHERE id = ${pgUser}`)) as Row[];
-		if (rows.length === 0) return null;
-		const row = rows[0];
+		const hasDisplayName = 'displayName' in fields;
+		const displayNameVal = fields.displayName ?? null;
+		const hasMotto = 'motto' in fields;
+		const mottoVal = fields.motto ?? null;
+		const hasAvatar = 'avatar' in fields;
+		const avatarVal = fields.avatar ?? null;
 
-		const displayName = 'displayName' in fields
-			? fields.displayName ?? null
-			: ((row.display_name as string | null) ?? null);
-		const motto = 'motto' in fields
-			? fields.motto ?? null
-			: ((row.motto as string | null) ?? null);
-		const avatar = 'avatar' in fields
-			? fields.avatar ?? null
-			: ((row.avatar as string | null) ?? null);
-
-		await withRetry((sql) => sql`
-			UPDATE users SET display_name = ${displayName}, motto = ${motto}, avatar = ${avatar}
-			WHERE id = ${pgUser}`);
-		return { displayName, motto, hasAvatar: avatar !== null };
+		const updated = (await withRetry(
+			(sql) => sql`
+			UPDATE users
+			SET display_name = CASE WHEN ${hasDisplayName} THEN ${displayNameVal} ELSE display_name END,
+				motto = CASE WHEN ${hasMotto} THEN ${mottoVal} ELSE motto END,
+				avatar = CASE WHEN ${hasAvatar} THEN ${avatarVal} ELSE avatar END
+			WHERE id = ${pgUser}
+			RETURNING display_name, motto, avatar IS NOT NULL AS has_avatar`,
+		)) as Row[];
+		if (updated.length === 0) return null;
+		return {
+			displayName: (updated[0].display_name as string | null) ?? null,
+			motto: (updated[0].motto as string | null) ?? null,
+			hasAvatar: Boolean(updated[0].has_avatar),
+		};
 	}
 
 	async getEncryptedAiKey(userId: string): Promise<string | null> {
-		const rows = (await withRetry((sql) => sql`
-			SELECT dashscope_key_enc FROM users WHERE id = ${this.pgUserId(userId)}`)) as Row[];
+		const rows = (await withRetry(
+			(sql) => sql`
+			SELECT dashscope_key_enc FROM users WHERE id = ${this.pgUserId(userId)}`,
+		)) as Row[];
 		if (rows.length === 0) return null;
 		return (rows[0].dashscope_key_enc as string | null) ?? null;
 	}
 
 	async setEncryptedAiKey(userId: string, enc: string | null): Promise<void> {
-		await withRetry((sql) => sql`
-			UPDATE users SET dashscope_key_enc = ${enc} WHERE id = ${this.pgUserId(userId)}`);
+		await withRetry(
+			(sql) => sql`
+			UPDATE users SET dashscope_key_enc = ${enc} WHERE id = ${this.pgUserId(userId)}`,
+		);
+	}
+
+	async deleteAccount(userId: string): Promise<boolean> {
+		const pgUser = this.pgUserId(userId);
+		if (pgUser === LOCAL_USER_ID) return false;
+		// 尽最大努力清理 LangGraph 检查点表（无主键外键级联到 users）
+		try {
+			const threadRows = (await withRetry(
+				(sql) => sql`
+				SELECT id::text AS tid FROM plan_runs WHERE user_id = ${pgUser}
+				UNION
+				SELECT id::text AS tid FROM chat_turns WHERE user_id = ${pgUser}`,
+			)) as Array<{ tid: string }>;
+			const tids = threadRows.map((r) => r.tid);
+			if (tids.length > 0) {
+				await withRetry(
+					(sql) =>
+						sql`DELETE FROM agent_runtime.checkpoint_writes WHERE thread_id = ANY(${tids})`,
+				).catch(() => undefined);
+				await withRetry(
+					(sql) =>
+						sql`DELETE FROM agent_runtime.checkpoint_blobs WHERE thread_id = ANY(${tids})`,
+				).catch(() => undefined);
+				await withRetry(
+					(sql) =>
+						sql`DELETE FROM agent_runtime.checkpoints WHERE thread_id = ANY(${tids})`,
+				).catch(() => undefined);
+			}
+		} catch {
+			// 检查点表未初始化时忽略
+		}
+		const deleted = (await withRetry(
+			(sql) => sql`DELETE FROM users WHERE id = ${pgUser} RETURNING id`,
+		)) as Row[];
+		return deleted.length > 0;
 	}
 }
 
@@ -553,59 +660,83 @@ interface JsonProfile {
 }
 
 /** JsonRepo 本地存储的每日任务附加字段（db.json 内可选，复用 daily.ts 纯函数派生） */
-type JsonStoredTask = Task & { doneDates?: string[] };
+type JsonStoredTask = Task & { doneDates?: string[]; userId?: string };
 
-/** 包装现有 store.ts 的内存 db + saveDb 落盘，userId 参数忽略（恒 'local'），行为与旧版完全一致 */
+/** 无归属的旧数据只对内部 local 身份可见，不自动分配给新注册账号。 */
+function ownedBy(item: { userId?: string }, userId: string): boolean {
+	return (item.userId ?? 'local') === userId;
+}
+function publicTag(tag: Tag & { userId?: string }): Tag {
+	const { userId: _owner, ...rest } = tag;
+	return rest;
+}
+
+/** JSON 本地仓储：任务、标签按账号隔离；用户 ID 随数据持久化以支持重启。 */
 export class JsonRepo implements TodoRepo {
-	/** 阶段 2 用户方法的内存占位（本阶段不会走 JsonRepo 鉴权） */
-	private users: StoredUser[] = [];
+	private get users(): StoredUser[] {
+		if (!db.users) db.users = [];
+		return db.users;
+	}
 
 	/** 个人信息 / 自带密钥的内存存储（不落盘，仅本地逃生门使用） */
 	private profiles = new Map<string, JsonProfile>();
 
 	/** 五期：listTasks 输出时对每日任务派生 completed/doneToday/streak（复用 daily.ts 纯函数，严禁另写 streak 算法） */
-	async listTasks(_userId: string): Promise<Task[]> {
+	async listTasks(userId: string): Promise<Task[]> {
 		const today = todayBeijing();
-		return db.tasks.map((t) => {
-			const stored = t as JsonStoredTask;
-			const recurrence = stored.recurrence ?? 'once';
-			// 分离内部存储字段 doneDates，不泄漏到 API 响应
-			const { doneDates: _dd, ...rest } = stored;
-			if (recurrence !== 'daily') {
-				return { ...rest, recurrence } as Task;
-			}
-			// M4：派生前套用 STREAK_WINDOW_DAYS 窗口裁剪（today 恒在窗口内，doneToday 语义不变）
-			const days = windowedDoneDays(_dd ?? [], today);
-			const doneToday = days.includes(today);
-			return {
-				...rest,
-				recurrence,
-				completed: doneToday,
-				doneToday,
-				streak: computeStreak(days, today),
-			} as Task;
-		});
+		return db.tasks
+			.filter((t) => ownedBy(t, userId))
+			.map((t) => {
+				const stored = t as JsonStoredTask;
+				const recurrence = stored.recurrence ?? 'once';
+				// 分离内部存储字段 doneDates，不泄漏到 API 响应
+				const { doneDates: _dd, userId: _owner, ...rest } = stored;
+				if (recurrence !== 'daily') {
+					return { ...rest, recurrence } as Task;
+				}
+				// M4：派生前套用 STREAK_WINDOW_DAYS 窗口裁剪（today 恒在窗口内，doneToday 语义不变）
+				const days = windowedDoneDays(_dd ?? [], today);
+				const doneToday = days.includes(today);
+				return {
+					...rest,
+					recurrence,
+					completed: doneToday,
+					doneToday,
+					streak: computeStreak(days, today),
+				} as Task;
+			});
 	}
 
-	async createTask(_userId: string, task: Task): Promise<Task> {
-		db.tasks.push(task);
+	async createTask(userId: string, task: Task): Promise<Task> {
+		const storedCompleted = isDaily(task) ? false : task.completed;
+		db.tasks.push({ ...task, completed: storedCompleted, userId });
 		await saveDb();
-		return task;
+		return { ...task, completed: storedCompleted };
 	}
 
-	async createTasks(_userId: string, inputs: Task[]): Promise<Task[]> {
+	async createTasks(userId: string, inputs: Task[]): Promise<Task[]> {
 		if (inputs.length === 0) return [];
-		db.tasks.push(...inputs);
+		const normalized = inputs.map((task) => ({
+			...task,
+			completed: isDaily(task) ? false : task.completed,
+		}));
+		db.tasks.push(...normalized.map((task) => ({ ...task, userId })));
 		await saveDb();
-		return inputs;
+		return normalized;
 	}
 
 	/**
 	 * 五期防御性纵深：每日任务忽略 fields.completed（倒灌陷阱第二道防线，与 PostgresRepo 一致）。
 	 * 其余字段正常更新。
 	 */
-	async updateTask(_userId: string, taskId: string, fields: TaskUpdateFields): Promise<Task | null> {
-		const task = db.tasks.find((t) => t.id === taskId) as JsonStoredTask | undefined;
+	async updateTask(
+		userId: string,
+		taskId: string,
+		fields: TaskUpdateFields,
+	): Promise<Task | null> {
+		const task = db.tasks.find((t) => t.id === taskId && ownedBy(t, userId)) as
+			| JsonStoredTask
+			| undefined;
 		if (!task) return null;
 
 		if (fields.title !== undefined) task.title = fields.title;
@@ -630,7 +761,7 @@ export class JsonRepo implements TodoRepo {
 		// 返回带派生字段的 Task（每日任务需要 doneToday/streak）
 		const today = todayBeijing();
 		const recurrence = task.recurrence ?? 'once';
-		const { doneDates: _dd, ...rest } = task;
+		const { doneDates: _dd, userId: _owner, ...rest } = task;
 		if (recurrence !== 'daily') {
 			return { ...rest, recurrence } as Task;
 		}
@@ -646,8 +777,8 @@ export class JsonRepo implements TodoRepo {
 		} as Task;
 	}
 
-	async deleteTask(_userId: string, taskId: string): Promise<boolean> {
-		const index = db.tasks.findIndex((t) => t.id === taskId);
+	async deleteTask(userId: string, taskId: string): Promise<boolean> {
+		const index = db.tasks.findIndex((t) => t.id === taskId && ownedBy(t, userId));
 		if (index === -1) return false;
 		db.tasks.splice(index, 1);
 		await saveDb();
@@ -658,8 +789,14 @@ export class JsonRepo implements TodoRepo {
 	 * 五期：JsonRepo 的每日打卡实现——在 doneDates 数组上增/删今天，
 	 * 复用 daily.ts 的 isDaily/computeStreak 派生结果，严禁另写 streak 算法。
 	 */
-	async setDailyCompletion(_userId: string, taskId: string, done: boolean): Promise<DailyCompletionResult> {
-		const task = db.tasks.find((t) => t.id === taskId) as JsonStoredTask | undefined;
+	async setDailyCompletion(
+		userId: string,
+		taskId: string,
+		done: boolean,
+	): Promise<DailyCompletionResult> {
+		const task = db.tasks.find((t) => t.id === taskId && ownedBy(t, userId)) as
+			| JsonStoredTask
+			| undefined;
 		if (!task) return { status: 'not_found' };
 		if (!isDaily(task)) return { status: 'not_daily' };
 
@@ -675,7 +812,7 @@ export class JsonRepo implements TodoRepo {
 		// M4：doneDates 存储完整保留，仅参与 streak 派生的日期套用 STREAK_WINDOW_DAYS 窗口裁剪
 		const days = windowedDoneDays(task.doneDates, today);
 		const doneToday = days.includes(today);
-		const { doneDates: _dd, ...rest } = task;
+		const { doneDates: _dd, userId: _owner, ...rest } = task;
 		const result: Task = {
 			...rest,
 			recurrence: task.recurrence ?? 'once',
@@ -689,10 +826,11 @@ export class JsonRepo implements TodoRepo {
 	/**
 	 * 五期：JsonRepo 的 countRecentCompletions——每日任务查 doneDates 真实记录 + 一次性任务保留近似支路。
 	 */
-	async countRecentCompletions(_userId: string, sinceDay: string): Promise<number> {
+	async countRecentCompletions(userId: string, sinceDay: string): Promise<number> {
 		const weekAgoMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
 		const ids = new Set<string>();
 		for (const t of db.tasks) {
+			if (!ownedBy(t, userId)) continue;
 			const stored = t as JsonStoredTask;
 			if (isDaily(stored)) {
 				// 每日任务：doneDates 中有 >= sinceDay 的记录即计入
@@ -708,25 +846,31 @@ export class JsonRepo implements TodoRepo {
 		return ids.size;
 	}
 
-	async listTags(_userId: string): Promise<Tag[]> {
-		return [...db.tags];
+	async listTags(userId: string): Promise<Tag[]> {
+		return db.tags.filter((t) => ownedBy(t, userId)).map(publicTag);
 	}
 
-	async createTag(_userId: string, tag: Tag): Promise<CreateTagOutcome> {
-		if (db.tags.some((t) => t.name === tag.name)) {
+	async createTag(userId: string, tag: Tag): Promise<CreateTagOutcome> {
+		if (db.tags.some((t) => ownedBy(t, userId) && t.name === tag.name)) {
 			return { duplicate: true };
 		}
-		db.tags.push(tag);
+		db.tags.push({ ...tag, userId });
 		await saveDb();
-		return { tag, duplicate: false };
+		return { tag: publicTag(tag), duplicate: false };
 	}
 
-	async updateTag(_userId: string, tagId: string, fields: TagUpdateFields): Promise<UpdateTagOutcome> {
-		const tag = db.tags.find((t) => t.id === tagId);
+	async updateTag(
+		userId: string,
+		tagId: string,
+		fields: TagUpdateFields,
+	): Promise<UpdateTagOutcome> {
+		const tag = db.tags.find((t) => t.id === tagId && ownedBy(t, userId));
 		if (!tag) return { duplicate: false };
 
 		if (fields.name !== undefined) {
-			if (db.tags.some((t) => t.id !== tag.id && t.name === fields.name)) {
+			if (
+				db.tags.some((t) => ownedBy(t, userId) && t.id !== tag.id && t.name === fields.name)
+			) {
 				return { duplicate: true };
 			}
 			tag.name = fields.name;
@@ -737,15 +881,16 @@ export class JsonRepo implements TodoRepo {
 		}
 
 		await saveDb();
-		return { tag, duplicate: false };
+		return { tag: publicTag(tag), duplicate: false };
 	}
 
-	async deleteTag(_userId: string, tagId: string): Promise<boolean> {
-		const index = db.tags.findIndex((t) => t.id === tagId);
+	async deleteTag(userId: string, tagId: string): Promise<boolean> {
+		const index = db.tags.findIndex((t) => t.id === tagId && ownedBy(t, userId));
 		if (index === -1) return false;
 
 		const [removed] = db.tags.splice(index, 1);
 		for (const task of db.tasks) {
+			if (!ownedBy(task, userId)) continue;
 			if (task.tagIds.includes(removed.id)) {
 				task.tagIds = task.tagIds.filter((id) => id !== removed.id);
 				task.updatedAt = new Date().toISOString();
@@ -768,6 +913,7 @@ export class JsonRepo implements TodoRepo {
 			createdAt: new Date().toISOString(),
 		};
 		this.users.push(user);
+		await saveDb();
 		return user;
 	}
 
@@ -805,5 +951,15 @@ export class JsonRepo implements TodoRepo {
 		const p = this.profiles.get(userId) ?? {};
 		p.dashscopeKeyEnc = enc;
 		this.profiles.set(userId, p);
+	}
+
+	async deleteAccount(userId: string): Promise<boolean> {
+		const before = this.users.length;
+		db.users = this.users.filter((u) => u.id !== userId);
+		db.tasks = db.tasks.filter((t) => !ownedBy(t, userId));
+		db.tags = db.tags.filter((t) => !ownedBy(t, userId));
+		this.profiles.delete(userId);
+		await saveDb();
+		return db.users.length < before;
 	}
 }

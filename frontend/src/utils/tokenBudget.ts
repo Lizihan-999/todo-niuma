@@ -114,8 +114,13 @@ function toCount(value: unknown): number {
  * 查单价：精确名 → 前缀 → 保守兜底（estimated=true）。
  * 不传 model 时按 ASSUMED_CHAT_MODEL 计，同样标 estimated（服务端未回传模型名）。
  */
-export function resolvePrice(model?: string): { price: TokenPrice; model: string; estimated: boolean } {
-	const raw = typeof model === 'string' && model.trim() !== '' ? model.trim() : ASSUMED_CHAT_MODEL;
+export function resolvePrice(model?: string): {
+	price: TokenPrice;
+	model: string;
+	estimated: boolean;
+} {
+	const raw =
+		typeof model === 'string' && model.trim() !== '' ? model.trim() : ASSUMED_CHAT_MODEL;
 	const assumed = typeof model !== 'string' || model.trim() === '';
 	const id = normalizeModelId(raw);
 
@@ -127,7 +132,8 @@ export function resolvePrice(model?: string): { price: TokenPrice; model: string
 	}
 	// 日期快照版精确名（未剥干净的变体）：前缀匹配任一已知模型 id
 	for (const known of Object.keys(EXACT_PRICING)) {
-		if (id.startsWith(known)) return { price: EXACT_PRICING[known], model: id, estimated: true };
+		if (id.startsWith(known))
+			return { price: EXACT_PRICING[known], model: id, estimated: true };
 	}
 
 	return { price: FALLBACK_PRICE, model: FALLBACK_MODEL, estimated: true };
@@ -159,13 +165,17 @@ export function estimateCost(tokensIn: number, tokensOut: number, model?: string
 }
 
 /** 语音识别费用（元）：秒数 × 每秒单价；未知模型走 paraformer 档兜底并标估算 */
-export function estimateAudioCost(seconds: number, model = 'qwen3-asr-flash'): { cny: number; estimated: boolean } {
+export function estimateAudioCost(
+	seconds: number,
+	model = 'qwen3-asr-flash',
+): { cny: number; estimated: boolean } {
 	const sec = toCount(seconds);
 	const id = normalizeModelId(model);
 	const exact = SECOND_PRICING[id];
 	if (exact) return { cny: roundMoney(sec * exact.cnyPerSecond), estimated: false };
 	for (const entry of SECOND_PREFIX_PRICING) {
-		if (id.startsWith(entry.prefix)) return { cny: roundMoney(sec * entry.price.cnyPerSecond), estimated: true };
+		if (id.startsWith(entry.prefix))
+			return { cny: roundMoney(sec * entry.price.cnyPerSecond), estimated: true };
 	}
 	return { cny: roundMoney(sec * 0.0008), estimated: true };
 }
@@ -187,4 +197,34 @@ export function formatTokens(count: number): string {
 	if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
 	if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
 	return String(Math.round(n));
+}
+
+/** 分模型累计估算；历史未知部分单独兜底，绝不套用末轮模型。 */
+export function estimateSessionCost(usage: {
+	tokensIn: number;
+	tokensOut: number;
+	usageComplete?: boolean;
+	byModel?: Record<string, { prompt_tokens: number; completion_tokens: number }>;
+}): CostEstimate {
+	const parts = Object.entries(usage.byModel ?? {}).map(([model, part]) =>
+		estimateCost(part.prompt_tokens, part.completion_tokens, model),
+	);
+	const knownIn = parts.reduce((n, p) => n + p.tokensIn, 0);
+	const knownOut = parts.reduce((n, p) => n + p.tokensOut, 0);
+	const unknownIn = Math.max(0, usage.tokensIn - knownIn);
+	const unknownOut = Math.max(0, usage.tokensOut - knownOut);
+	if (unknownIn || unknownOut) parts.push(estimateCost(unknownIn, unknownOut, 'unknown-history'));
+	const inputCny = parts.reduce((n, p) => n + p.inputCny, 0);
+	const outputCny = parts.reduce((n, p) => n + p.outputCny, 0);
+	return {
+		cny: inputCny + outputCny,
+		inputCny,
+		outputCny,
+		tokensIn: usage.tokensIn,
+		tokensOut: usage.tokensOut,
+		model: usage.usageComplete === true ? '按实际模型分别计价' : '部分用量或模型未知',
+		inputPerK: usage.tokensIn ? (inputCny * 1000) / usage.tokensIn : 0,
+		outputPerK: usage.tokensOut ? (outputCny * 1000) / usage.tokensOut : 0,
+		estimated: true,
+	};
 }

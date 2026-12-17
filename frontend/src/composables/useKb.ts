@@ -35,7 +35,9 @@ export function useKb() {
 	}
 
 	/** 批量创建（PDF 切块专用，≤20 条）：落库条目前置合并进列表 */
-	async function createBatch(inputs: KbCreateInput[]): Promise<{ items: KbItem[]; deduped: number }> {
+	async function createBatch(
+		inputs: KbCreateInput[],
+	): Promise<{ items: KbItem[]; deduped: number }> {
 		const result = await kbApi.createBatch(inputs);
 		items.value = [...result.items, ...items.value];
 		return result;

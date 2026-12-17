@@ -1,3 +1,4 @@
+import type { UsageSum } from './agent-runtime/types.js';
 import { randomUUID } from 'node:crypto';
 import { withRetry } from './db.js';
 
@@ -32,6 +33,7 @@ export interface MessageInput {
 	role: ChatRole;
 	content: string;
 	toolCalls?: unknown;
+	usageDetails?: UsageSum;
 	tokensIn?: number;
 	tokensOut?: number;
 }
@@ -68,6 +70,8 @@ function jsonbParam(value: unknown): string | null {
 export interface SessionUsage {
 	tokensIn: number;
 	tokensOut: number;
+	byModel: UsageSum['byModel'];
+	usageComplete: boolean;
 }
 
 export class ChatRepo {
@@ -146,10 +150,10 @@ export class ChatRepo {
 		const id = randomUUID();
 		const rows = (await withRetry(
 			(sql) => sql`
-			INSERT INTO chat_messages (id, session_id, role, content, tool_calls, tokens_in, tokens_out)
+			INSERT INTO chat_messages (id, session_id, role, content, tool_calls, tokens_in, tokens_out, usage_details)
 			VALUES (
 				${id}, ${sessionId}, ${input.role}, ${input.content},
-				${jsonbParam(input.toolCalls)}::jsonb, ${input.tokensIn ?? null}, ${input.tokensOut ?? null}
+				${jsonbParam(input.toolCalls)}::jsonb, ${input.tokensIn ?? null}, ${input.tokensOut ?? null}, ${jsonbParam(input.usageDetails)}::jsonb
 			)
 			RETURNING id, session_id, role, content, tool_calls, tokens_in, tokens_out, created_at`,
 		)) as Row[];
@@ -167,14 +171,14 @@ export class ChatRepo {
 		const rows = (await withRetry((sql) => {
 			const tuples = inputs.map(
 				(input, i) =>
-					sql`(${ids[i]}, ${sessionId}, ${input.role}, ${input.content}, ${jsonbParam(input.toolCalls)}::jsonb, ${input.tokensIn ?? null}, ${input.tokensOut ?? null})`,
+					sql`(${ids[i]}, ${sessionId}, ${input.role}, ${input.content}, ${jsonbParam(input.toolCalls)}::jsonb, ${input.tokensIn ?? null}, ${input.tokensOut ?? null}, ${jsonbParam(input.usageDetails)}::jsonb)`,
 			);
 			let values = tuples[0];
 			for (let i = 1; i < tuples.length; i += 1) {
 				values = sql`${values}, ${tuples[i]}`;
 			}
 			return sql`
-				INSERT INTO chat_messages (id, session_id, role, content, tool_calls, tokens_in, tokens_out)
+				INSERT INTO chat_messages (id, session_id, role, content, tool_calls, tokens_in, tokens_out, usage_details)
 				VALUES ${values}
 				RETURNING id, session_id, role, content, tool_calls, tokens_in, tokens_out, created_at`;
 		})) as Row[];
@@ -189,7 +193,7 @@ export class ChatRepo {
 
 	/**
 	 * 消息列表（游标分页）：ORDER BY created_at DESC, seq DESC 取再倒序返回（旧→新）。
- * seq（C2 加的 identity 列）作同批 created_at 相同行的稳定次序键，消除随机序（H2）；复用现有 (session_id, created_at) 索引，不新建索引。
+	 * seq（C2 加的 identity 列）作同批 created_at 相同行的稳定次序键，消除随机序（H2）；复用现有 (session_id, created_at) 索引，不新建索引。
 	 * before 传上一页最旧一条的 createdAt（ISO 串）；首页不传。
 	 */
 	async listMessages(
@@ -219,15 +223,33 @@ export class ChatRepo {
 	async sumUsage(sessionId: string): Promise<SessionUsage> {
 		const rows = (await withRetry(
 			(sql) => sql`
-			SELECT COALESCE(SUM(tokens_in), 0)::int AS tokens_in,
-			       COALESCE(SUM(tokens_out), 0)::int AS tokens_out
-			FROM chat_messages WHERE session_id = ${sessionId}`,
+			SELECT tokens_in, tokens_out, usage_details FROM chat_messages
+			WHERE session_id = ${sessionId} AND role = 'assistant'`,
 		)) as Row[];
-		const row = rows[0] ?? {};
-		const toInt = (v: unknown): number => {
-			const n = Number(v ?? 0);
-			return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
-		};
-		return { tokensIn: toInt(row.tokens_in), tokensOut: toInt(row.tokens_out) };
+		return aggregateUsage(rows);
 	}
+}
+
+/** 历史记录缺少模型明细时保留 token 总数，同时明确标记不完整。 */
+export function aggregateUsage(rows: Row[]): SessionUsage {
+	const result: SessionUsage = {
+		tokensIn: 0,
+		tokensOut: 0,
+		byModel: Object.create(null),
+		usageComplete: true,
+	};
+	for (const row of rows) {
+		result.tokensIn += Number(row.tokens_in ?? 0);
+		result.tokensOut += Number(row.tokens_out ?? 0);
+		const detail = row.usage_details as UsageSum | null;
+		if (!detail?.usageComplete) result.usageComplete = false;
+		for (const [model, usage] of Object.entries(detail?.byModel ?? {})) {
+			if (!result.byModel[model])
+				result.byModel[model] = { prompt_tokens: 0, completion_tokens: 0 };
+			const part = result.byModel[model];
+			part.prompt_tokens += usage.prompt_tokens;
+			part.completion_tokens += usage.completion_tokens;
+		}
+	}
+	return result;
 }

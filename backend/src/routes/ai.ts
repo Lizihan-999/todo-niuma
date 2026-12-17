@@ -1,16 +1,23 @@
 import { Router, type Request, type Response } from 'express';
 import type { Task } from '@todo/shared';
+import { generateText } from 'ai';
 import {
 	chatJSON,
 	chatVision,
+	getDefaultTextModel,
 	getTextModelOptions,
 	getVisionModelOptions,
 	listModels,
-	type AiError,
+	SYSTEM_PROMPT,
+	TEXT_TIMEOUT_MS,
 } from '../ai/client.js';
-import { getAsrModelOptions, transcribe } from '../ai/asr.js';
+import { createDashscopeProvider, mapAiSdkError } from '../ai/provider.js';
+import { getAsrModelOptions, getDefaultAsrModel, transcribe } from '../ai/asr.js';
 import { fetchRelevantContext } from '../ai/knowledge.js';
-import { decryptKey } from '../ai/secrets.js';
+import { authorizeAiCall, estimateAiCostFromTexts, recordAiUsage } from '../ai/quota.js';
+import { listSkillCatalog } from '../agent/skills.js';
+import { buildTodayFocus, buildWeeklyReview } from '../execution-assistant.js';
+import { resolveUserKey } from '../ai/user-key.js';
 import { extractJSON, parseDrafts, parseRanking } from '../ai/parse.js';
 import { buildParseImagePrompt, buildParseTextPrompt, buildRankPrompt } from '../ai/prompts.js';
 import { readBody } from '../http.js';
@@ -58,19 +65,6 @@ function requestUserId(req: Request): string {
  * 优先级：用户自带钥匙（解密）→ 运维兜底开关（AI_SHARED_KEY_FALLBACK=on 时用共享钥匙）→ 402。
  * 不用 401：避免前端把业务错误误判为登录失效而登出。
  */
-export async function resolveUserKey(repo: TodoRepo, userId: string): Promise<string> {
-	const plain = decryptKey(await repo.getEncryptedAiKey(userId));
-	if (plain) return plain;
-	if (process.env.AI_SHARED_KEY_FALLBACK === 'on') {
-		const shared = process.env.DASHSCOPE_API_KEY;
-		if (shared) return shared;
-	}
-	const err: AiError = new Error('军师要你自己的钥匙：去设置中心配一个百炼 Key');
-	err.status = 402;
-	err.code = 'AI_KEY_REQUIRED';
-	throw err;
-}
-
 /** 可选 model 参数白名单校验：非法 400 */
 function checkModel(body: Record<string, unknown>, allowed: string[]): string | null {
 	if (body.model === undefined) return null;
@@ -118,7 +112,63 @@ export function createAiRouter(repo: TodoRepo): Router {
 		res.json(listModels());
 	});
 
+	// GET /api/ai/skills —— 渐进式披露 Agent Skills 目录
+	router.get('/skills', (_req: Request, res: Response) => {
+		res.json(flagOff('AI_SKILLS') ? [] : listSkillCatalog());
+	});
+
+	// POST /api/ai/today-focus —— P1：今日最重要的三件事（无 Key 自动确定性降级）
+	router.post('/today-focus', async (req: Request, res: Response, next) => {
+		const body = readBody(req);
+		const modelError = checkModel(body, getTextModelOptions());
+		if (modelError) {
+			res.status(400).json({ error: modelError });
+			return;
+		}
+		try {
+			res.json(
+				await buildTodayFocus(repo, requestUserId(req), {
+					model: body.model as string | undefined,
+				}),
+			);
+		} catch (err) {
+			next(err);
+		}
+	});
+
+	// POST /api/ai/weekly-review —— P1：近 7 日每周复盘（支持无 Key 确定性降级与记忆沉淀）
+	router.post('/weekly-review', async (req: Request, res: Response, next) => {
+		const body = readBody(req);
+		const modelError = checkModel(body, getTextModelOptions());
+		if (modelError) {
+			res.status(400).json({ error: modelError });
+			return;
+		}
+		try {
+			res.json(
+				await buildWeeklyReview(repo, requestUserId(req), {
+					model: body.model as string | undefined,
+					saveMemory: body.saveMemory === true,
+				}),
+			);
+		} catch (err) {
+			next(err);
+		}
+	});
+
 	// POST /api/ai/parse-text —— 碎碎念 → 结构化草稿
+	//
+	// 任务 #83 PoC：本端点已迁移到 Vercel AI SDK 的 generateText，作为渐进式引入的首个验证点。
+	// 迁移边界（严格对齐既有语义，零行为差异）：
+	// - system 提示词沿用 client.ts 导出的 SYSTEM_PROMPT（"只输出合法 JSON"），
+	//   保证上游收到的 messages 与既有 chatJSON 逐字节等价（chatJSON 内部也是把它拼到 messages[0]）。
+	// - 未启用 response_format=json_object：@ai-sdk/openai v4 未直接暴露该 providerOption，
+	//   且 parseDrafts → extractJSON 管线已能剥 markdown 围栏 + 截取首个平衡 {...} 片段，
+	//   qwen-plus 在此系统提示词下稳定返回 JSON，功能等价（若后续实测出漂移，
+	//   可通过 createOpenAI({ fetch }) 注入 response_format 或改用 generateObject + zod schema）。
+	// - 超时 20s（TEXT_TIMEOUT_MS）+ maxRetries:1，与 client.ts callChat 的重试骨架逐条对齐。
+	// - 错误经 mapAiSdkError 映射为既有 AiError（400 AI_KEY_INVALID / 502 上游 / 504 超时），
+	//   next(err) 后由 app.ts 全局错误中间件按既有契约生成响应，前端 UX 零变化。
 	router.post('/parse-text', async (req: Request, res: Response, next) => {
 		const body = readBody(req);
 
@@ -139,28 +189,47 @@ export function createAiRouter(repo: TodoRepo): Router {
 		}
 
 		try {
-			const apiKey = await resolveUserKey(repo, requestUserId(req));
+			const userId = requestUserId(req);
+			const { apiKey, usedSharedKey } = await authorizeAiCall(repo, userId, 'parse_text');
+			const started = Date.now();
 			// RAG：主人知识库参考（失败静默为空串，提示词与改造前逐字节一致）
-			const kbContext = await fetchRelevantContext(kb, apiKey, requestUserId(req), body.text);
-			const raw = await chatJSON(
-				apiKey,
-				[
-					{
-						role: 'user',
-						content: buildParseTextPrompt(body.text, kbContext || undefined),
-					},
-				],
-				{ model: body.model as string | undefined },
-			);
-			const { items, dropped } = parseDrafts(raw);
-			res.json({ items, reply: extractReply(raw), dropped });
+			const kbContext = await fetchRelevantContext(kb, apiKey, userId, body.text, {
+				mode: 'parse_text',
+			});
+			const modelId = (body.model as string | undefined) ?? getDefaultTextModel();
+			// 用户钥匙 → provider 工厂 → 具体模型（客户端传的 model 已过白名单校验）
+			const model = createDashscopeProvider(apiKey).chat(modelId);
+			const result = await generateText({
+				model,
+				system: SYSTEM_PROMPT,
+				prompt: buildParseTextPrompt(body.text, kbContext || undefined),
+				abortSignal: AbortSignal.timeout(TEXT_TIMEOUT_MS),
+				maxRetries: 1,
+			});
+			const { items, dropped } = parseDrafts(result.text);
+			await recordAiUsage({
+				userId,
+				feature: 'parse_text',
+				model: modelId,
+				usedSharedKey,
+				tokensIn: result.usage?.inputTokens,
+				tokensOut: result.usage?.outputTokens,
+				latencyMs: Date.now() - started,
+				status: 'ok',
+			});
+			res.json({ items, reply: extractReply(result.text), dropped, aiGenerated: true });
 		} catch (err) {
-			next(err);
+			// AI SDK 错误（APICallError / TimeoutError）→ 既有 AiError 语义；非 AI SDK 错误原样透传
+			next(mapAiSdkError(err));
 		}
 	});
 
 	// POST /api/ai/parse-image —— 识图 → 结构化草稿
 	router.post('/parse-image', async (req: Request, res: Response, next) => {
+		if (flagOff('AI_IMAGE_PARSE')) {
+			res.status(503).json({ error: '识图拆解功能暂未开放（AI_IMAGE_PARSE=off）' });
+			return;
+		}
 		const body = readBody(req);
 
 		const image = body.image;
@@ -180,15 +249,48 @@ export function createAiRouter(repo: TodoRepo): Router {
 		}
 
 		try {
-			const apiKey = await resolveUserKey(repo, requestUserId(req));
-			const raw = await chatVision(apiKey, image, buildParseImagePrompt(), {
-				model: body.model as string | undefined,
-			});
+			const userId = requestUserId(req);
+			const auth = await authorizeAiCall(repo, userId, 'parse_image');
+			const visionModel =
+				(body.model as string | undefined) ?? getVisionModelOptions()[0] ?? 'qwen-vl-plus';
+			const promptText = buildParseImagePrompt();
+			const started = Date.now();
+			let raw = '';
+			try {
+				raw = await chatVision(auth.apiKey, image, promptText, {
+					model: visionModel,
+				});
+				const est = estimateAiCostFromTexts(promptText, raw);
+				await recordAiUsage({
+					userId,
+					feature: 'parse_image',
+					model: visionModel,
+					usedSharedKey: auth.usedSharedKey,
+					reservationId: auth.reservationId,
+					tokensIn: est.tokensIn + 1024,
+					tokensOut: est.tokensOut,
+					latencyMs: Date.now() - started,
+					status: 'ok',
+				});
+			} catch (err) {
+				await recordAiUsage({
+					userId,
+					feature: 'parse_image',
+					model: visionModel,
+					usedSharedKey: auth.usedSharedKey,
+					reservationId: auth.reservationId,
+					latencyMs: Date.now() - started,
+					status: 'failed',
+					errorCode: (err as { code?: string })?.code,
+				});
+				throw err;
+			}
 			const { items, dropped, readText } = parseDrafts(raw);
 			res.json({
 				items,
 				reply: extractReply(raw),
 				dropped,
+				aiGenerated: true,
 				...(readText ? { readText } : {}),
 			});
 		} catch (err) {
@@ -217,36 +319,60 @@ export function createAiRouter(repo: TodoRepo): Router {
 			const candidates = pickRankCandidates(openTasks, today);
 			const truncated = candidates.length < openTasks.length;
 
-			const apiKey = await resolveUserKey(repo, userId);
-			// RAG：以候选任务前 10 条标题拼接（截 500 字）为查询（失败静默为空串）
+			const auth = await authorizeAiCall(repo, userId, 'rank');
+			const started = Date.now();
 			const rankQuery = candidates
 				.slice(0, 10)
 				.map((t) => t.title)
 				.join('；')
 				.slice(0, 500);
-			const kbContext = await fetchRelevantContext(kb, apiKey, userId, rankQuery);
-			const raw = await chatJSON(
-				apiKey,
-				[
-					{
-						role: 'user',
-						content: buildRankPrompt(
-							candidates.map((t) => ({
-								id: t.id,
-								title: t.title,
-								priority: t.priority,
-								dueDate: t.dueDate,
-								overdue: t.dueDate !== undefined && t.dueDate < today,
-							})),
-							kbContext || undefined,
-						),
-					},
-				],
-				{ model: body.model as string | undefined },
+			const kbContext = await fetchRelevantContext(kb, auth.apiKey, userId, rankQuery, {
+				mode: 'rank',
+			});
+			const modelId = (body.model as string | undefined) ?? getDefaultTextModel();
+			const rankPrompt = buildRankPrompt(
+				candidates.map((t) => ({
+					id: t.id,
+					title: t.title,
+					priority: t.priority,
+					dueDate: t.dueDate,
+					overdue: t.dueDate !== undefined && t.dueDate < today,
+				})),
+				kbContext || undefined,
 			);
+			let raw = '';
+			try {
+				raw = await chatJSON(auth.apiKey, [{ role: 'user', content: rankPrompt }], {
+					model: body.model as string | undefined,
+				});
+				const est = estimateAiCostFromTexts(rankPrompt, raw);
+				await recordAiUsage({
+					userId,
+					feature: 'rank',
+					model: modelId,
+					usedSharedKey: auth.usedSharedKey,
+					reservationId: auth.reservationId,
+					tokensIn: est.tokensIn,
+					tokensOut: est.tokensOut,
+					latencyMs: Date.now() - started,
+					status: 'ok',
+				});
+			} catch (err) {
+				await recordAiUsage({
+					userId,
+					feature: 'rank',
+					model: modelId,
+					usedSharedKey: auth.usedSharedKey,
+					reservationId: auth.reservationId,
+					latencyMs: Date.now() - started,
+					status: 'failed',
+					errorCode: (err as { code?: string })?.code,
+				});
+				throw err;
+			}
 
 			const validIds = new Set(openTasks.map((t) => t.id));
-			res.json({ ranking: parseRanking(raw, validIds), truncated });
+			res.json({ ranking: parseRanking(raw, validIds), truncated, aiGenerated: true });
 		} catch (err) {
 			next(err);
 		}
@@ -297,8 +423,23 @@ export function createAiRouter(repo: TodoRepo): Router {
 		}
 
 		try {
-			const apiKey = await resolveUserKey(repo, requestUserId(req));
-			const result = await transcribe(apiKey, base64, { model: body.model as string | undefined });
+			const userId = requestUserId(req);
+			const { apiKey, usedSharedKey } = await authorizeAiCall(repo, userId, 'asr');
+			const started = Date.now();
+			const modelId = (body.model as string | undefined) ?? getDefaultAsrModel();
+			const result = await transcribe(apiKey, base64, {
+				model: body.model as string | undefined,
+			});
+			await recordAiUsage({
+				userId,
+				feature: 'asr',
+				model: modelId,
+				usedSharedKey,
+				tokensIn: result.usage?.inputTokens,
+				tokensOut: result.usage?.outputTokens,
+				latencyMs: Date.now() - started,
+				status: 'ok',
+			});
 			res.json({ text: result.text });
 		} catch (err) {
 			next(err);

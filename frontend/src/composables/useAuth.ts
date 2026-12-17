@@ -1,4 +1,5 @@
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
+import { queryClient } from '../lib/queryClient';
 
 import type { AuthUser, LoginInput, RegisterInput } from '@todo/shared';
 
@@ -10,6 +11,19 @@ import { authApi } from '@/api/client';
  */
 const user = ref<AuthUser | null>(null);
 const checking = ref(true);
+export const authEpoch = ref(0);
+watch(
+	user,
+	(next, previous) => {
+		if (next?.id === previous?.id) return;
+		authEpoch.value += 1;
+		for (const name of ['profile', 'tags']) {
+			void queryClient.cancelQueries({ queryKey: [name] });
+			queryClient.removeQueries({ queryKey: [name] });
+		}
+	},
+	{ flush: 'sync' },
+);
 
 export function useAuth() {
 	/** 启动探测一次登录态：401 → 静默置未登录，不打扰用户 */

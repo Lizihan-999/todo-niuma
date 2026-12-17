@@ -1,0 +1,245 @@
+{
+	"summary": {
+		"mode": "offline_local",
+		"fixtureVersion": "2026-09-25-a",
+		"storage": "PGlite in memory",
+		"embeddingModel": "offline_sparse_bm25",
+		"rerankModel": "offline_local_rerank",
+		"documents": 18,
+		"answerableQueries": 20,
+		"unanswerableQueries": 2,
+		"recallAt4": "20/20",
+		"oldEvidenceInContext": "16/20",
+		"newEvidenceInContext": "20/20",
+		"sourceNumbered": "20/20",
+		"unanswerableWithHits": "0/2",
+		"latencyP50Ms": 9,
+		"latencyP95Ms": 15,
+		"seedEmbeddingBatches": 0,
+		"queryEmbeddingCalls": 0,
+		"apiCalls": 0,
+		"rerankHttpStatuses": {}
+	},
+	"cases": [
+		{
+			"query": "星河项目最终验收是哪天？",
+			"expectedId": "xinghe-plan",
+			"retrievedIds": ["xinghe-plan", "beichen-plan", "xinghe-review"],
+			"recallAt4": true,
+			"oldEvidenceInContext": false,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 22
+		},
+		{
+			"query": "星河项目什么时候正式交付验收？",
+			"expectedId": "xinghe-plan",
+			"retrievedIds": ["xinghe-plan", "beichen-plan", "xinghe-review"],
+			"recallAt4": true,
+			"oldEvidenceInContext": false,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 12
+		},
+		{
+			"query": "星河项目中期评审安排在什么时候？",
+			"expectedId": "xinghe-review",
+			"retrievedIds": ["xinghe-review", "xinghe-plan", "beichen-plan"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 9
+		},
+		{
+			"query": "北辰项目最终验收是哪天？",
+			"expectedId": "beichen-plan",
+			"retrievedIds": ["beichen-plan", "xinghe-plan", "xinghe-review"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 9
+		},
+		{
+			"query": "交通费超过多少元要部门负责人审批？",
+			"expectedId": "transport",
+			"retrievedIds": ["transport"],
+			"recallAt4": true,
+			"oldEvidenceInContext": false,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 10
+		},
+		{
+			"query": "工作餐每人每次能报销多少钱？",
+			"expectedId": "meal",
+			"retrievedIds": ["meal"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 15
+		},
+		{
+			"query": "去北京出差，酒店每晚的住宿上限是多少？",
+			"expectedId": "hotel",
+			"retrievedIds": ["hotel"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 11
+		},
+		{
+			"query": "临时紧急出差能先买票后补审批吗？",
+			"expectedId": "urgent-trip",
+			"retrievedIds": ["urgent-trip"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 12
+		},
+		{
+			"query": "请年假需要提前几个工作日？",
+			"expectedId": "vacation",
+			"retrievedIds": ["vacation", "urgent-trip"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 13
+		},
+		{
+			"query": "入职第一天需要领哪些东西？",
+			"expectedId": "onboarding",
+			"retrievedIds": ["onboarding"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 12
+		},
+		{
+			"query": "新版本灰度发布先给多少流量？",
+			"expectedId": "rollout",
+			"retrievedIds": ["rollout"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 9
+		},
+		{
+			"query": "数据库全量备份是几点？",
+			"expectedId": "backup",
+			"retrievedIds": ["backup"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 5
+		},
+		{
+			"query": "生产密钥能提交到代码仓库吗？",
+			"expectedId": "secrets",
+			"retrievedIds": ["secrets"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 6
+		},
+		{
+			"query": "技术面试要准备什么项目？",
+			"expectedId": "interview",
+			"retrievedIds": ["interview"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 7
+		},
+		{
+			"query": "周三的运动计划是什么？",
+			"expectedId": "exercise",
+			"retrievedIds": ["exercise"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 6
+		},
+		{
+			"query": "每天最多选几个关键任务？",
+			"expectedId": "daily-plan",
+			"retrievedIds": ["daily-plan"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 9
+		},
+		{
+			"query": "用户研究需要收集多少有效问卷？",
+			"expectedId": "research",
+			"retrievedIds": ["research"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 5
+		},
+		{
+			"query": "这次版本什么时候冻结需求？",
+			"expectedId": "release",
+			"retrievedIds": ["release"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 5
+		},
+		{
+			"query": "应用日志保留多久？",
+			"expectedId": "retention",
+			"retrievedIds": ["retention"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 6
+		},
+		{
+			"query": "星河项目验收负责人是谁？",
+			"expectedId": "xinghe-plan",
+			"retrievedIds": ["xinghe-plan", "beichen-plan", "xinghe-review"],
+			"recallAt4": true,
+			"oldEvidenceInContext": false,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 6
+		},
+		{
+			"query": "公司 Wi-Fi 密码是什么？",
+			"expectedId": null,
+			"retrievedIds": [],
+			"recallAt4": false,
+			"oldEvidenceInContext": false,
+			"newEvidenceInContext": false,
+			"sourceNumbered": false,
+			"latencyMs": 5
+		},
+		{
+			"query": "今年绩效奖金比例是多少？",
+			"expectedId": null,
+			"retrievedIds": [],
+			"recallAt4": false,
+			"oldEvidenceInContext": false,
+			"newEvidenceInContext": false,
+			"sourceNumbered": false,
+			"latencyMs": 6
+		}
+	]
+}

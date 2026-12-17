@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 
 import type { ProfilePatch } from '@todo/shared';
 
-import { ApiError, isUnauthorizedError } from '@/api/client';
+import { ApiError, authApi, isUnauthorizedError, profileApi, type AiUsageSummary, type FeedbackCategory } from '@/api/client';
 import { useAuth } from '@/composables/useAuth';
 import { useProfile } from '@/composables/useProfile';
 import { compressAvatar } from '@/utils/avatarCompress';
@@ -18,7 +18,7 @@ const emit = defineEmits<{
 	unauthorized: [];
 }>();
 
-const { user } = useAuth();
+const { user, markLoggedOut } = useAuth();
 const { profile, avatarUrl, fetchProfile, updateProfile, setApiKey, removeApiKey } = useProfile();
 
 /** 统一错误出口：401 透传给外层回登录态，其余走梗语 toast */
@@ -38,6 +38,7 @@ onMounted(async () => {
 	loadingProfile.value = true;
 	try {
 		await fetchProfile();
+		void loadAiUsage();
 	} catch (err) {
 		fail(err);
 	} finally {
@@ -204,6 +205,100 @@ async function handleRemoveKey(): Promise<void> {
 		keyRemoving.value = false;
 	}
 }
+
+/* ---------------- 区块③ AI 用量与配额 ---------------- */
+
+const aiUsage = ref<AiUsageSummary | null>(null);
+async function loadAiUsage(): Promise<void> {
+	try {
+		aiUsage.value = await profileApi.aiUsage();
+	} catch {
+		// 统计拉取失败不阻断设置面板
+	}
+}
+
+/* ---------------- 区块④ 意见反馈 ---------------- */
+
+const feedbackCategory = ref<FeedbackCategory>('bug');
+const feedbackContent = ref('');
+const feedbackBusy = ref(false);
+
+async function handleSubmitFeedback(): Promise<void> {
+	const content = feedbackContent.value.trim();
+	if (!content) {
+		emit('error', '先写点反馈内容再提交 📝');
+		return;
+	}
+	feedbackBusy.value = true;
+	try {
+		await profileApi.submitFeedback({ category: feedbackCategory.value, content });
+		feedbackContent.value = '';
+		emit('saved', '反馈已收到，感谢帮牛马待办变得更好 🙏');
+	} catch (err) {
+		fail(err);
+	} finally {
+		feedbackBusy.value = false;
+	}
+}
+
+/* ---------------- 区块⑤ 隐私与账号管理 ---------------- */
+
+const exportingData = ref(false);
+const unbindingWx = ref(false);
+const deletingAccount = ref(false);
+
+async function handleExportData(): Promise<void> {
+	exportingData.value = true;
+	try {
+		const data = await profileApi.exportData();
+		const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = `todo-data-${new Date().toISOString().slice(0, 10)}.json`;
+		a.click();
+		URL.revokeObjectURL(url);
+		emit('saved', '个人数据 JSON 已导出 📦');
+	} catch (err) {
+		fail(err);
+	} finally {
+		exportingData.value = false;
+	}
+}
+
+async function handleUnbindWechat(): Promise<void> {
+	if (!window.confirm('确定解除当前账号的微信绑定？后续仍可使用用户名和密码登录。')) return;
+	unbindingWx.value = true;
+	try {
+		await authApi.unbindWechat();
+		emit('saved', '已解除微信绑定 🔓');
+	} catch (err) {
+		fail(err);
+	} finally {
+		unbindingWx.value = false;
+	}
+}
+
+async function handleDeleteAccount(): Promise<void> {
+	if (
+		!window.confirm(
+			'警告：注销账号将永久删除所有任务、标签、知识库、长期记忆和聊天记录，不可恢复！确定继续？',
+		)
+	) {
+		return;
+	}
+	deletingAccount.value = true;
+	try {
+		await profileApi.deleteAccount();
+		markLoggedOut();
+		emit('close');
+		emit('saved', '账号已永久注销，后会有期 👋');
+	} catch (err) {
+		fail(err);
+	} finally {
+		deletingAccount.value = false;
+	}
+}
 </script>
 
 <template>
@@ -362,6 +457,90 @@ async function handleRemoveKey(): Promise<void> {
 						</button>
 					</div>
 				</template>
+			</section>
+
+			<hr class="dashed-sep" />
+
+			<!-- 区块③ 今日 AI 用量与共享额度 -->
+			<section v-if="aiUsage" class="settings-section">
+				<h3 class="section-title">AI 今日用量 📊</h3>
+				<p class="settings-hint">
+					普通对话：{{ aiUsage.usedToday.chatCalls }} 次（共享剩余 {{ aiUsage.remainingSharedQuota.chatCalls }}/{{ aiUsage.limits.dailyChatLimit }}） ·
+					目标规划：{{ aiUsage.usedToday.planCalls }} 次（共享剩余 {{ aiUsage.remainingSharedQuota.planCalls }}/{{ aiUsage.limits.dailyPlanLimit }}） ·
+					今日预估费用：¥{{ (aiUsage.usedToday.costFen / 100).toFixed(2) }}
+				</p>
+			</section>
+
+			<hr class="dashed-sep" />
+
+			<!-- 区块④ 意见反馈 -->
+			<section class="settings-section">
+				<h3 class="section-title">意见反馈 💬</h3>
+				<label class="settings-field">
+					<span class="settings-label">反馈类型</span>
+					<select v-model="feedbackCategory" class="input">
+						<option value="bug">功能异常</option>
+						<option value="ai_quality">AI 生成质量</option>
+						<option value="feature">产品建议</option>
+						<option value="privacy">隐私与合规</option>
+						<option value="other">其他</option>
+					</select>
+				</label>
+				<label class="settings-field">
+					<span class="settings-label">详细说明（≤1000 字）</span>
+					<textarea
+						v-model="feedbackContent"
+						class="input"
+						rows="3"
+						maxlength="1000"
+						placeholder="遇到什么问题，或希望军师怎么改进？"
+					></textarea>
+				</label>
+				<button
+					class="btn btn--blue settings-full"
+					type="button"
+					:disabled="feedbackBusy"
+					@click="handleSubmitFeedback()"
+				>
+					{{ feedbackBusy ? '提交中…' : '提交反馈 📮' }}
+				</button>
+			</section>
+
+			<hr class="dashed-sep" />
+
+			<!-- 区块⑤ 隐私与账号管理 -->
+			<section class="settings-section">
+				<h3 class="section-title">隐私与账号安全 🛡️</h3>
+				<p class="settings-hint">
+					可随时导出全量个人数据、解除微信授权或永久注销账号。
+					<a href="/privacy" target="_blank" rel="noopener noreferrer">查看《隐私政策》</a>
+				</p>
+				<div class="settings-key-actions">
+					<button
+						class="btn btn--mini btn--yellow"
+						type="button"
+						:disabled="exportingData"
+						@click="handleExportData()"
+					>
+						{{ exportingData ? '导出中…' : '导出个人数据 📦' }}
+					</button>
+					<button
+						class="btn btn--mini"
+						type="button"
+						:disabled="unbindingWx"
+						@click="handleUnbindWechat()"
+					>
+						{{ unbindingWx ? '解绑中…' : '解除微信绑定 🔓' }}
+					</button>
+					<button
+						class="btn btn--mini btn--pink"
+						type="button"
+						:disabled="deletingAccount"
+						@click="handleDeleteAccount()"
+					>
+						{{ deletingAccount ? '注销中…' : '注销账号 🗑️' }}
+					</button>
+				</div>
 			</section>
 		</div>
 	</aside>

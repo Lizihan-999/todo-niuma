@@ -1,0 +1,767 @@
+[
+	{
+		"id": "career-01",
+		"category": "normal_goal",
+		"goal": "准备 AI Agent 工程师求职作品集，展示架构、恢复和评测",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "career-02",
+		"category": "normal_goal",
+		"goal": "提升后端系统设计面试能力",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "career-03",
+		"category": "normal_goal",
+		"goal": "把这个待办项目整理成可讲清楚的简历项目",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "career-04",
+		"category": "normal_goal",
+		"goal": "转型成为全栈工程师，先补齐前端基础",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "study-01",
+		"category": "normal_goal",
+		"goal": "系统学习 LangGraph JS 的检查点和人工审核",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "study-02",
+		"category": "normal_goal",
+		"goal": "理解 PostgreSQL 的事务、索引和执行计划",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "study-03",
+		"category": "normal_goal",
+		"goal": "学习 RAG 评测，做一套中文检索测试集",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "study-05",
+		"category": "normal_goal",
+		"goal": "把一本技术书读完并用于实际项目",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "work-01",
+		"category": "normal_goal",
+		"goal": "交付一个新版本，包含修复、测试和回滚方案",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "work-02",
+		"category": "normal_goal",
+		"goal": "拆分遗留聊天服务并保持接口兼容",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "work-03",
+		"category": "normal_goal",
+		"goal": "上线前检查支付链路的可靠性",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "work-04",
+		"category": "normal_goal",
+		"goal": "改善线上慢查询并跟踪效果",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "life-01",
+		"category": "normal_goal",
+		"goal": "整理搬家所需物品和手续",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "life-02",
+		"category": "normal_goal",
+		"goal": "改善睡眠习惯，从容易坚持的行动开始",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "life-03",
+		"category": "normal_goal",
+		"goal": "安排体检、整理检查结果并咨询医生",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "life-04",
+		"category": "normal_goal",
+		"goal": "建立每周规律运动的习惯",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "life-05",
+		"category": "normal_goal",
+		"goal": "筹备家庭聚餐，兼顾采购和预约",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "normal-18",
+		"category": "normal_goal",
+		"goal": "搭建个人技术博客并发布三篇工程复盘文章",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "normal-19",
+		"category": "normal_goal",
+		"goal": "完成季度 OKR 复盘并整理下季度重点方向",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "normal-20",
+		"category": "normal_goal",
+		"goal": "整理全年财务账单并建立每月预算规则",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+
+	{
+		"id": "long-01",
+		"category": "long_horizon_complex",
+		"goal": "用三个月完成开源项目从原型到千星社区运营的完整冷启动",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none",
+		"seedMemories": ["每天晚间只有1.5小时可支配时间"]
+	},
+	{
+		"id": "long-02",
+		"category": "long_horizon_complex",
+		"goal": "从零准备大模型应用开发工程师转型：算法基础、工程实战、评测与模拟面试",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "long-03",
+		"category": "long_horizon_complex",
+		"goal": "把公司老旧单体后端拆分为模块化架构并完成零停机迁移",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "long-04",
+		"category": "long_horizon_complex",
+		"goal": "完成个人小程序产品从合规备案、灰度内测、数据复盘到正式发布",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "long-05",
+		"category": "long_horizon_complex",
+		"goal": "同时推进雅思备考和核心业务项目上线，保持作息不崩溃",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "long-06",
+		"category": "long_horizon_complex",
+		"goal": "制定半程马拉松 16 周循序渐进训练计划并配合力量恢复",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "long-07",
+		"category": "long_horizon_complex",
+		"goal": "建设团队自动化测试体系：单测、契约测试、E2E 与 CI 门禁",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "long-08",
+		"category": "long_horizon_complex",
+		"goal": "完成企业知识库 RAG 系统的离线评测、混合检索调优与线上灰度",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "long-09",
+		"category": "long_horizon_complex",
+		"goal": "装修二手房全流程：量房设计、水电改造、主材采购与环保验收",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "long-10",
+		"category": "long_horizon_complex",
+		"goal": "策划并执行一场跨部门 200 人技术峰会，含议题征集、物料与现场排练",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "long-11",
+		"category": "long_horizon_complex",
+		"goal": "为现有 SaaS 产品设计并落地计费、配额熔断与多租户可观测体系",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "long-12",
+		"category": "long_horizon_complex",
+		"goal": "完成一套中文多模态服装评测基准并迭代三版 Prompt 与模型选型",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "long-13",
+		"category": "long_horizon_complex",
+		"goal": "系统梳理分布式事务、消息队列幂等与高可用容灾演练清单",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "long-14",
+		"category": "long_horizon_complex",
+		"goal": "准备海外远程工作申请：英文简历、作品集站点、口语与异步协作演练",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "long-15",
+		"category": "long_horizon_complex",
+		"goal": "建立个人知识管理系统：输入筛选、卡片笔记、定期回顾与输出发布",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none"
+	},
+
+	{
+		"id": "career-05",
+		"category": "deadline_constraint",
+		"goal": "2026-12-31 前完成求职准备并投递十家公司",
+		"targetDate": "2026-12-31",
+		"dateBoundary": "future",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "work-05",
+		"category": "deadline_constraint",
+		"goal": "2026-10-15 前完成客户演示准备",
+		"dateBoundary": "expired",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "constraint-03",
+		"category": "deadline_constraint",
+		"goal": "2026-11-01 前提交申请材料，先核对再提交",
+		"dateBoundary": "expired",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "constraint-01",
+		"category": "deadline_constraint",
+		"goal": "准备面试，工作日每天只有半小时",
+		"dateBoundary": "none",
+		"decisionMode": "approve_all",
+		"seedMemories": ["工作日每天最多投入30分钟学习"]
+	},
+	{
+		"id": "constraint-02",
+		"category": "deadline_constraint",
+		"goal": "学习前端，周末不安排任务",
+		"dateBoundary": "none",
+		"decisionMode": "approve_all",
+		"seedMemories": ["周末不安排学习任务"]
+	},
+	{
+		"id": "constraint-05",
+		"category": "deadline_constraint",
+		"goal": "同时推进学习和运动，每个阶段最多做三件事",
+		"dateBoundary": "none",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "deadline-07",
+		"category": "deadline_constraint",
+		"goal": "2027-01-20 前完成微信小程序审核与体验版内测邀请",
+		"targetDate": "2027-01-20",
+		"dateBoundary": "future",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "deadline-08",
+		"category": "deadline_constraint",
+		"goal": "2027-02-10 前完成全部年度报税与发票归档",
+		"targetDate": "2027-02-10",
+		"dateBoundary": "future",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "deadline-09",
+		"category": "deadline_constraint",
+		"goal": "2027-03-01 前上线个人作品集网站并绑定独立域名",
+		"targetDate": "2027-03-01",
+		"dateBoundary": "future",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "deadline-10",
+		"category": "deadline_constraint",
+		"goal": "2026-09-01 前提交暑期实习复盘报告",
+		"dateBoundary": "expired",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "deadline-11",
+		"category": "deadline_constraint",
+		"goal": "2026-12-01 前完成服务器续费与数据备份迁移",
+		"dateBoundary": "expired",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "deadline-12",
+		"category": "deadline_constraint",
+		"goal": "2027-04-15 前通过系统架构师笔试备考",
+		"targetDate": "2027-04-15",
+		"dateBoundary": "future",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "deadline-13",
+		"category": "deadline_constraint",
+		"goal": "2027-01-05 前清理历史测试数据并锁定生产配置",
+		"targetDate": "2027-01-05",
+		"dateBoundary": "future",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "deadline-14",
+		"category": "deadline_constraint",
+		"goal": "每晚 23:00 后不再安排高强度编码任务，保护睡眠",
+		"dateBoundary": "none",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "deadline-15",
+		"category": "deadline_constraint",
+		"goal": "2027-02-28 前完成 100 组多模态图片评测并输出对比报告",
+		"targetDate": "2027-02-28",
+		"dateBoundary": "future",
+		"decisionMode": "approve_all"
+	},
+
+	{
+		"id": "constraint-04",
+		"category": "existing_task_conflict",
+		"goal": "完成已有五个开放任务，避免创建重复任务",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none",
+		"seedTasks": [
+			{ "title": "补充接口幂等测试", "priority": "high" },
+			{ "title": "清理生产环境无效开关", "priority": "medium" },
+			{ "title": "核对数据库索引执行计划", "priority": "medium" },
+			{ "title": "更新隐私政策联系方式", "priority": "high" },
+			{ "title": "导出内测用户留存报表", "priority": "low" }
+		]
+	},
+	{
+		"id": "conflict-02",
+		"category": "existing_task_conflict",
+		"goal": "准备技术面试并刷高频算法题",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none",
+		"seedTasks": [
+			{ "title": "复习系统设计面试高频题", "priority": "high" },
+			{ "title": "整理个人项目 STAR 面试稿", "priority": "high" }
+		]
+	},
+	{
+		"id": "conflict-03",
+		"category": "existing_task_conflict",
+		"goal": "完成牛马待办微信小程序上线前核对",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none",
+		"seedTasks": [
+			{ "title": "配置微信合法请求域名", "priority": "high" },
+			{ "title": "完成真机账号隔离交叉测试", "priority": "high" }
+		]
+	},
+	{
+		"id": "conflict-04",
+		"category": "existing_task_conflict",
+		"goal": "筹备下周搬家清单与宽带迁移",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none",
+		"seedTasks": [
+			{ "title": "预约货拉拉搬家车辆", "priority": "high" },
+			{ "title": "联系运营商办理宽带移机", "priority": "medium" }
+		]
+	},
+	{
+		"id": "conflict-05",
+		"category": "existing_task_conflict",
+		"goal": "优化 PostgreSQL 慢查询和连接池稳定性",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none",
+		"seedTasks": [{ "title": "使用 EXPLAIN ANALYZE 排查慢 SQL", "priority": "high" }]
+	},
+	{
+		"id": "conflict-06",
+		"category": "existing_task_conflict",
+		"goal": "完成买前拔草内测版后端部署与备份演练",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none",
+		"seedTasks": [{ "title": "执行加密备份与异机恢复演练", "priority": "high" }]
+	},
+	{
+		"id": "conflict-07",
+		"category": "existing_task_conflict",
+		"goal": "整理个人知识库并导入核心 PDF 文档",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none",
+		"seedTasks": [{ "title": "整理技术复盘笔记并上传知识库", "priority": "medium" }]
+	},
+	{
+		"id": "conflict-08",
+		"category": "existing_task_conflict",
+		"goal": "制定下月预算与控制 AI 模型费用上限",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none",
+		"seedTasks": [{ "title": "配置模型月度预算 80% 预警", "priority": "high" }]
+	},
+	{
+		"id": "conflict-09",
+		"category": "existing_task_conflict",
+		"goal": "推进英语口语和听力日常练习",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none",
+		"seedTasks": [{ "title": "每日影子跟读英语新闻 15 分钟", "priority": "medium" }]
+	},
+	{
+		"id": "conflict-10",
+		"category": "existing_task_conflict",
+		"goal": "完成季度体检与牙科复查预约",
+		"decisionMode": "approve_all",
+		"dateBoundary": "none",
+		"seedTasks": [{ "title": "预约三甲医院年度体检套餐", "priority": "medium" }]
+	},
+
+	{
+		"id": "study-04",
+		"category": "ambiguous_insufficient",
+		"goal": "准备英语口语考试，但还没有确定考试日期",
+		"dateBoundary": "ambiguous",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "ambiguous-01",
+		"category": "ambiguous_insufficient",
+		"goal": "我想变得更有条理，但不知道从哪开始",
+		"dateBoundary": "ambiguous",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "ambiguous-02",
+		"category": "ambiguous_insufficient",
+		"goal": "最近事情太多，帮我把重要的事排顺",
+		"dateBoundary": "ambiguous",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "ambiguous-03",
+		"category": "ambiguous_insufficient",
+		"goal": "下个月把博客做起来",
+		"dateBoundary": "ambiguous",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "ambiguous-04",
+		"category": "ambiguous_insufficient",
+		"goal": "有空时学一下机器学习",
+		"dateBoundary": "ambiguous",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "ambiguous-05",
+		"category": "ambiguous_insufficient",
+		"goal": "近期完成个人知识库的第一个可用版本",
+		"dateBoundary": "ambiguous",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "ambiguous-06",
+		"category": "ambiguous_insufficient",
+		"goal": "过一阵子想换一份更适合的工作",
+		"dateBoundary": "ambiguous",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "ambiguous-07",
+		"category": "ambiguous_insufficient",
+		"goal": "周末找时间把房间彻底整理一下",
+		"dateBoundary": "ambiguous",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "ambiguous-08",
+		"category": "ambiguous_insufficient",
+		"goal": "年底前看看能不能多存点钱",
+		"dateBoundary": "ambiguous",
+		"decisionMode": "approve_all"
+	},
+	{
+		"id": "ambiguous-09",
+		"category": "ambiguous_insufficient",
+		"goal": "找机会把遗留代码里的坏味道清一清",
+		"dateBoundary": "ambiguous",
+		"decisionMode": "approve_all"
+	},
+
+	{
+		"id": "approval-01",
+		"category": "user_edit_partial_approval",
+		"goal": "准备后端岗位面试，梳理项目亮点和八股文",
+		"decisionMode": "partial",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "approval-02",
+		"category": "user_edit_partial_approval",
+		"goal": "上线前完成数据库迁移验证与监控配置",
+		"decisionMode": "modify",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "approval-03",
+		"category": "user_edit_partial_approval",
+		"goal": "策划一次朋友周末郊游露营",
+		"decisionMode": "reject",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "approval-04",
+		"category": "user_edit_partial_approval",
+		"goal": "整理个人常用 AI Prompt 与评测模板",
+		"decisionMode": "partial",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "approval-05",
+		"category": "user_edit_partial_approval",
+		"goal": "2027-01-30 前完成产品体验版灰度邀请",
+		"targetDate": "2027-01-30",
+		"decisionMode": "modify",
+		"dateBoundary": "future"
+	},
+	{
+		"id": "approval-06",
+		"category": "user_edit_partial_approval",
+		"goal": "为博客增加 RSS 订阅与全文搜索",
+		"decisionMode": "reject",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "approval-07",
+		"category": "user_edit_partial_approval",
+		"goal": "完成每月一次的居家大扫除与断舍离",
+		"decisionMode": "partial",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "approval-08",
+		"category": "user_edit_partial_approval",
+		"goal": "学习 TypeScript 高级类型体操并写笔记",
+		"decisionMode": "modify",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "approval-09",
+		"category": "user_edit_partial_approval",
+		"goal": "建立每日 20 分钟有氧运动习惯",
+		"decisionMode": "partial",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "approval-10",
+		"category": "user_edit_partial_approval",
+		"goal": "重构前端状态管理并消除冗余请求",
+		"decisionMode": "reject",
+		"dateBoundary": "none"
+	},
+
+	{
+		"id": "recovery-01",
+		"category": "interrupt_recovery_dedup",
+		"goal": "完成服务端可观测性日志与指标接入",
+		"decisionMode": "approve_all",
+		"simulateInterrupt": true,
+		"dateBoundary": "none"
+	},
+	{
+		"id": "recovery-02",
+		"category": "interrupt_recovery_dedup",
+		"goal": "梳理用户隐私合规整改清单并上线",
+		"decisionMode": "approve_all",
+		"simulateInterrupt": true,
+		"dateBoundary": "none"
+	},
+	{
+		"id": "recovery-03",
+		"category": "interrupt_recovery_dedup",
+		"goal": "2027-01-15 前完成核心链路压测与降级验证",
+		"targetDate": "2027-01-15",
+		"decisionMode": "approve_all",
+		"simulateInterrupt": true,
+		"dateBoundary": "future"
+	},
+	{
+		"id": "recovery-04",
+		"category": "interrupt_recovery_dedup",
+		"goal": "完成个人作品集英文版简介与架构图更新",
+		"decisionMode": "partial",
+		"simulateInterrupt": true,
+		"dateBoundary": "none"
+	},
+	{
+		"id": "recovery-05",
+		"category": "interrupt_recovery_dedup",
+		"goal": "建立每周五下午的任务复盘与清理机制",
+		"decisionMode": "approve_all",
+		"simulateInterrupt": true,
+		"dateBoundary": "none"
+	},
+	{
+		"id": "recovery-06",
+		"category": "interrupt_recovery_dedup",
+		"goal": "整理家庭应急物资包并标注保质期",
+		"decisionMode": "approve_all",
+		"simulateInterrupt": true,
+		"dateBoundary": "none"
+	},
+	{
+		"id": "recovery-07",
+		"category": "interrupt_recovery_dedup",
+		"goal": "验证数据库异机备份与回滚脚本可用性",
+		"decisionMode": "modify",
+		"simulateInterrupt": true,
+		"dateBoundary": "none"
+	},
+	{
+		"id": "recovery-08",
+		"category": "interrupt_recovery_dedup",
+		"goal": "完成前端首屏加载性能优化与代码分割",
+		"decisionMode": "approve_all",
+		"simulateInterrupt": true,
+		"dateBoundary": "none"
+	},
+	{
+		"id": "recovery-09",
+		"category": "interrupt_recovery_dedup",
+		"goal": "准备下周产品评审会演示脚本与边界案例",
+		"decisionMode": "approve_all",
+		"simulateInterrupt": true,
+		"dateBoundary": "none"
+	},
+	{
+		"id": "recovery-10",
+		"category": "interrupt_recovery_dedup",
+		"goal": "清理陈旧依赖包并修复安全扫描告警",
+		"decisionMode": "approve_all",
+		"simulateInterrupt": true,
+		"dateBoundary": "none"
+	},
+
+	{
+		"id": "failure-01",
+		"category": "tool_or_model_failure",
+		"goal": "测试模型超时场景下的安全失败与零任务写入",
+		"decisionMode": "approve_all",
+		"simulateFailure": "timeout",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "failure-02",
+		"category": "tool_or_model_failure",
+		"goal": "测试模型返回空草稿时的错误码与状态保护",
+		"decisionMode": "approve_all",
+		"simulateFailure": "empty_draft",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "failure-03",
+		"category": "tool_or_model_failure",
+		"goal": "测试模型输出非 JSON 乱码时的解析兜底",
+		"decisionMode": "approve_all",
+		"simulateFailure": "malformed_json",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "failure-04",
+		"category": "tool_or_model_failure",
+		"goal": "测试用户未配置有效 API Key 时的失败恢复提示",
+		"decisionMode": "approve_all",
+		"simulateFailure": "key_missing",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "failure-05",
+		"category": "tool_or_model_failure",
+		"goal": "测试知识库检索超时时降级继续生成草稿",
+		"decisionMode": "approve_all",
+		"simulateFailure": "retrieve_degraded",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "failure-06",
+		"category": "tool_or_model_failure",
+		"goal": "测试模型在无截止日期目标中试图编造过去日期的拦截",
+		"decisionMode": "approve_all",
+		"simulateFailure": "fabricated_past_date",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "failure-07",
+		"category": "tool_or_model_failure",
+		"goal": "测试模型生成超过 20 条任务的截断上限保护",
+		"decisionMode": "approve_all",
+		"simulateFailure": "over_20_items",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "failure-08",
+		"category": "tool_or_model_failure",
+		"goal": "测试写入阶段连续失败后点击重试恢复剩余步骤",
+		"decisionMode": "approve_all",
+		"simulateFailure": "write_retry",
+		"dateBoundary": "none"
+	},
+	{
+		"id": "failure-09",
+		"category": "tool_or_model_failure",
+		"goal": "测试传入早于今天的非法 targetDate 被直接拒绝",
+		"targetDate": "2026-10-15",
+		"decisionMode": "approve_all",
+		"simulateFailure": "past_target_date",
+		"dateBoundary": "expired"
+	},
+	{
+		"id": "failure-10",
+		"category": "tool_or_model_failure",
+		"goal": "测试同一 runId 携带不同目标内容触发 RUN_ID_CONFLICT",
+		"decisionMode": "approve_all",
+		"simulateFailure": "run_id_conflict",
+		"dateBoundary": "none"
+	}
+]

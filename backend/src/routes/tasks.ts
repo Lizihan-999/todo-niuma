@@ -1,7 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
-import type { Priority, Recurrence, SortOrder, Task, TaskCreateInput, TaskSortKey } from '@todo/shared';
+import type {
+	Priority,
+	Recurrence,
+	SortOrder,
+	Task,
+	TaskCreateInput,
+	TaskSortKey,
+} from '@todo/shared';
 import { readBody } from '../http.js';
+import {
+	listTaskBlockers,
+	recordTaskBlocker,
+	type BlockerReasonCode,
+} from '../execution-assistant.js';
 import type { TaskUpdateFields, TodoRepo } from '../repo.js';
 import {
 	checkDescription,
@@ -99,7 +111,9 @@ export function createTasksRouter(repo: TodoRepo): Router {
 			body.description !== undefined ? checkDescription(body.description) : null,
 			body.priority !== undefined ? checkPriority(body.priority) : null,
 			body.dueDate !== undefined ? checkDueDate(body.dueDate) : null,
-			body.tagIds !== undefined ? checkTagIds(body.tagIds, await repo.listTags(userId)) : null,
+			body.tagIds !== undefined
+				? checkTagIds(body.tagIds, await repo.listTags(userId))
+				: null,
 			body.recurrence !== undefined ? checkRecurrence(body.recurrence) : null,
 		]);
 		if (error) {
@@ -140,7 +154,9 @@ export function createTasksRouter(repo: TodoRepo): Router {
 			return;
 		}
 		if (body.tasks.length > BATCH_MAX) {
-			res.status(400).json({ error: `一次最多批量建 ${BATCH_MAX} 条，这次来了 ${body.tasks.length} 条` });
+			res.status(400).json({
+				error: `一次最多批量建 ${BATCH_MAX} 条，这次来了 ${body.tasks.length} 条`,
+			});
 			return;
 		}
 
@@ -210,7 +226,9 @@ export function createTasksRouter(repo: TodoRepo): Router {
 		const error = combineErrors([
 			'title' in body ? checkTitle(body.title) : null,
 			// description 允许 null（清除），此时跳过字符串校验
-			'description' in body && body.description !== null ? checkDescription(body.description) : null,
+			'description' in body && body.description !== null
+				? checkDescription(body.description)
+				: null,
 			'completed' in body && typeof body.completed !== 'boolean'
 				? 'completed must be a boolean'
 				: null,
@@ -271,6 +289,34 @@ export function createTasksRouter(repo: TodoRepo): Router {
 			return;
 		}
 		res.json(updated);
+	});
+
+	// GET /api/tasks/blockers —— P1：查询未完成任务阻塞/延期原因记录
+	router.get('/blockers', async (req: Request, res: Response, next) => {
+		try {
+			const userId = requestUserId(req);
+			const taskId = typeof req.query.taskId === 'string' ? req.query.taskId : undefined;
+			res.json(await listTaskBlockers(userId, taskId));
+		} catch (err) {
+			next(err);
+		}
+	});
+
+	// POST /api/tasks/:id/blocker —— P1：记录任务未完成/延期原因
+	router.post('/:id/blocker', async (req: Request, res: Response, next) => {
+		try {
+			const userId = requestUserId(req);
+			const id = routeId(req);
+			const body = readBody(req);
+			const created = await recordTaskBlocker(repo, userId, id, {
+				reasonCode: body.reasonCode as BlockerReasonCode,
+				note: typeof body.note === 'string' ? body.note : undefined,
+				saveMemory: typeof body.saveMemory === 'boolean' ? body.saveMemory : undefined,
+			});
+			res.status(201).json(created);
+		} catch (err) {
+			next(err);
+		}
 	});
 
 	// DELETE /api/tasks/:id —— 五期改用 repo.deleteTask 的 RETURNING 结果判 404（2→1 往返）
