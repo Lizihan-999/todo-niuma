@@ -18,12 +18,36 @@ export const FREELANCER_TAGS: Tag[] = [
 ];
 
 export const FREELANCER_TASKS: Task[] = [
-	onceTask({ id: 'task-x-site', title: '客户X 官网改版', priority: 'high', dueDate: daysFromNow(3), tagIds: ['tag-client-x'] }),
-	onceTask({ id: 'task-x-copy', title: '客户X 文案二稿', priority: 'medium', dueDate: daysFromNow(1), tagIds: ['tag-client-x'] }),
-	onceTask({ id: 'task-y-audit', title: '客户Y 年度审计配合', priority: 'medium', dueDate: daysFromNow(7), tagIds: ['tag-client-y'] }),
+	onceTask({
+		id: 'task-x-site',
+		title: '客户X 官网改版',
+		priority: 'high',
+		dueDate: daysFromNow(3),
+		tagIds: ['tag-client-x'],
+	}),
+	onceTask({
+		id: 'task-x-copy',
+		title: '客户X 文案二稿',
+		priority: 'medium',
+		dueDate: daysFromNow(1),
+		tagIds: ['tag-client-x'],
+	}),
+	onceTask({
+		id: 'task-y-audit',
+		title: '客户Y 年度审计配合',
+		priority: 'medium',
+		dueDate: daysFromNow(7),
+		tagIds: ['tag-client-y'],
+	}),
 	onceTask({ id: 'task-brand', title: '自营品牌物料', priority: 'low', tagIds: ['tag-self'] }),
 	// 缺口现场：每月报税只能建成一次性任务 + 截止日；没有 monthly，下个月得手动再建一条
-	onceTask({ id: 'task-tax', title: '本月报税', priority: 'high', dueDate: daysFromNow(5), tagIds: ['tag-tax'] }),
+	onceTask({
+		id: 'task-tax',
+		title: '本月报税',
+		priority: 'high',
+		dueDate: daysFromNow(5),
+		tagIds: ['tag-tax'],
+	}),
 ];
 
 /** AI 军师拆解自由职业者碎碎念（parse-text 契约形状） */
@@ -37,9 +61,26 @@ export const FREELANCER_AI_PARSE: AiParseResult = {
 };
 
 export const FREELANCER_KB: KbItem[] = [
-	kbItem({ id: 'kb-f1', title: '客户X 合同要点', content: '交付分三期，尾款验收后 15 个工作日', source: 'note', sourceRef: 'contract-x.md' }),
-	kbItem({ id: 'kb-f2', title: '报价单模板', content: '人天单价 × 预估人天 + 10% 风险缓冲', source: 'note' }), // 无 sourceRef → 徽章回落 note
-	kbItem({ id: 'kb-f3', title: '客户Y 品牌手册', content: '主色 #2979ff，字体思源黑体', source: 'image', sourceRef: 'brand-y.png' }),
+	kbItem({
+		id: 'kb-f1',
+		title: '客户X 合同要点',
+		content: '交付分三期，尾款验收后 15 个工作日',
+		source: 'note',
+		sourceRef: 'contract-x.md',
+	}),
+	kbItem({
+		id: 'kb-f2',
+		title: '报价单模板',
+		content: '人天单价 × 预估人天 + 10% 风险缓冲',
+		source: 'note',
+	}), // 无 sourceRef → 徽章回落 note
+	kbItem({
+		id: 'kb-f3',
+		title: '客户Y 品牌手册',
+		content: '主色 #2979ff，字体思源黑体',
+		source: 'image',
+		sourceRef: 'brand-y.png',
+	}),
 ];
 
 /** JSON 模式（AGENT_STREAM=off）整段回复：routes/chat.ts L342-346 形状（usage 内置 model） */
@@ -51,7 +92,13 @@ export const FREELANCER_CHAT_JSON: ChatJsonReply = {
 };
 
 export const FREELANCER_SESSIONS: ChatSession[] = [
-	{ id: 'sess-f-1', title: '这个月军师花了多少钱', summary: null, msgCount: 2, lastActiveAt: hoursAgoIso(1) },
+	{
+		id: 'sess-f-1',
+		title: '这个月军师花了多少钱',
+		summary: null,
+		msgCount: 2,
+		lastActiveAt: hoursAgoIso(1),
+	},
 ];
 
 /** 个人信息（UserProfile 契约：displayName/motto/hasAvatar/aiKey，无任何职业字段） */

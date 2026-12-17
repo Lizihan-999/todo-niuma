@@ -78,9 +78,15 @@ test('工作者·服务端按截止日排序的形状：dueDate asc，无 dueDat
 	try {
 		const list = await taskApi.list({ sortBy: 'dueDate', order: 'asc' });
 		assert.equal(mock.calls[0].url, '/api/tasks?sortBy=dueDate&order=asc');
-		assert.deepEqual(list.map((t) => t.id), ['task-okr', 'task-meeting', 'task-deliver', 'task-standup', 'task-b']);
+		assert.deepEqual(
+			list.map((t) => t.id),
+			['task-okr', 'task-meeting', 'task-deliver', 'task-standup', 'task-b'],
+		);
 		const withDue = list.filter((t) => t.dueDate !== undefined);
-		assert.deepEqual(withDue.map((t) => t.dueDate), [...withDue.map((t) => t.dueDate!)].sort()); // 升序
+		assert.deepEqual(
+			withDue.map((t) => t.dueDate),
+			[...withDue.map((t) => t.dueDate!)].sort(),
+		); // 升序
 		assert.equal(list[list.length - 1].dueDate, undefined);
 	} finally {
 		mock.restore();
@@ -112,7 +118,10 @@ test('工作者·逾期判定与置顶：昨天截止未完成→逾期置顶，
 		assert.equal(vm.displayTasks.value[0].id, 'task-okr'); // 逾期置顶（无 AI 排班时）
 		assert.equal(isOverdueTask(WORKER_TASKS[1]), false); // 今天截止 → 不逾期
 		assert.equal(isOverdueTask(WORKER_TASKS[4]), false); // daily 站会今日已打卡（completed=doneToday=true）
-		assert.equal(isOverdueTask({ ...WORKER_TASKS[0], dueDate: '2020-01-01', completed: true }), false); // 已完成不逾期
+		assert.equal(
+			isOverdueTask({ ...WORKER_TASKS[0], dueDate: '2020-01-01', completed: true }),
+			false,
+		); // 已完成不逾期
 		assert.ok(todayStr().match(/^\d{4}-\d{2}-\d{2}$/));
 	} finally {
 		vm.reset();
@@ -186,7 +195,10 @@ test('工作者·每日站会：daily 派生 completed=doneToday=true、streak=2
 	assert.equal(standup.streak, 22);
 	assert.equal(standup.dueDate, undefined); // 每日任务无截止日概念
 
-	const mock = mockRouter({ 'PATCH /api/tasks/task-standup': () => fakeResponse(200, { ...standup, doneToday: false, completed: false, streak: 22 }) });
+	const mock = mockRouter({
+		'PATCH /api/tasks/task-standup': () =>
+			fakeResponse(200, { ...standup, doneToday: false, completed: false, streak: 22 }),
+	});
 	try {
 		const undone = await taskApi.update('task-standup', { completed: false }); // 撤销今日打卡
 		assert.deepEqual(mock.calls[0].body, { completed: false });
@@ -200,9 +212,13 @@ test('工作者·每日站会：daily 派生 completed=doneToday=true、streak=2
 /* ============ AI 军师拆解会议纪要 ============ */
 
 test('工作者·AI 拆会议纪要：请求体 { text }、响应 items 带 description/priority/dueDate', async () => {
-	const mock = mockRouter({ 'POST /api/ai/parse-text': () => fakeResponse(200, WORKER_AI_PARSE) });
+	const mock = mockRouter({
+		'POST /api/ai/parse-text': () => fakeResponse(200, WORKER_AI_PARSE),
+	});
 	try {
-		const result = await aiApi.parseText({ text: '会议纪要：1. 客户反馈清单今天整理 2. 约会议室复盘' });
+		const result = await aiApi.parseText({
+			text: '会议纪要：1. 客户反馈清单今天整理 2. 约会议室复盘',
+		});
 		assert.deepEqual(mock.calls[0].url, '/api/ai/parse-text');
 		assert.equal(typeof (mock.calls[0].body as { text: string }).text, 'string');
 		assert.equal(result.items.length, 2);
@@ -224,7 +240,9 @@ test('工作者·会话列表：裸数组直通；snake_case last_active_at 防�
 	} finally {
 		mock.restore();
 	}
-	const mock2 = mockRouter({ 'GET /api/chat/sessions': () => fakeResponse(200, WORKER_SESSIONS_SNAKE) });
+	const mock2 = mockRouter({
+		'GET /api/chat/sessions': () => fakeResponse(200, WORKER_SESSIONS_SNAKE),
+	});
 	try {
 		const list = await chatApi.listSessions();
 		assert.equal(list.length, 1);
@@ -255,7 +273,10 @@ test('工作者·消息渲染形状：role∈{user,assistant,tool}，tool 名藏
 	const mock = mockRouter({ 'GET /api/chat/sessions/sess-w-1': () => fakeResponse(200, detail) });
 	try {
 		const { messages } = await chatApi.getSession('sess-w-1');
-		assert.deepEqual(messages.map((m) => m.role), ['user', 'tool', 'assistant']);
+		assert.deepEqual(
+			messages.map((m) => m.role),
+			['user', 'tool', 'assistant'],
+		);
 		const tool = messages[1];
 		assert.equal('toolName' in tool, false);
 		const parsed = JSON.parse(tool.content) as { name: string; ok: boolean; brief?: string };
@@ -282,7 +303,12 @@ test('工作者·会话用量换算：usage.tokensIn/Out → estimateCost(qwen-p
 /* ============ sendSSE：JSON 模式与流前错误 ============ */
 
 test('工作者·sendSSE JSON 模式：200 原样返回 Response 由调用方判 ct，整段 ChatJsonReply 可读', async () => {
-	const jsonReply = { sessionId: 'sess-w-1', reply: '先做 OKR 对齐。', toolTrace: [], usage: { ...WORKER_USAGE, model: 'qwen-plus' } };
+	const jsonReply = {
+		sessionId: 'sess-w-1',
+		reply: '先做 OKR 对齐。',
+		toolTrace: [],
+		usage: { ...WORKER_USAGE, model: 'qwen-plus' },
+	};
 	const mock = mockRouter({ 'POST /api/chat/send': () => fakeResponse(200, jsonReply) });
 	try {
 		const res = await chatApi.sendSSE({ sessionId: 'sess-w-1', message: '今天先干哪个？' });
@@ -295,7 +321,10 @@ test('工作者·sendSSE JSON 模式：200 原样返回 Response 由调用方判
 });
 
 test('工作者·sendSSE 流前错误：402 AI_KEY_REQUIRED 抛 ApiError 且透传业务码', async () => {
-	const mock = mockRouter({ 'POST /api/chat/send': () => fakeResponse(402, { error: '还没配军师钥匙', code: 'AI_KEY_REQUIRED' }) });
+	const mock = mockRouter({
+		'POST /api/chat/send': () =>
+			fakeResponse(402, { error: '还没配军师钥匙', code: 'AI_KEY_REQUIRED' }),
+	});
 	try {
 		await assert.rejects(
 			() => chatApi.sendSSE({ message: '在吗' }),
@@ -313,7 +342,9 @@ test('工作者·sendSSE 流前错误：402 AI_KEY_REQUIRED 抛 ApiError 且透�
 });
 
 test('工作者·主动关怀：CarePayload { message, stats{overdue,today,doneWeek}, generatedAt }', async () => {
-	const mock = mockRouter({ 'GET /api/chat/care': () => fakeResponse(200, { care: WORKER_CARE }) });
+	const mock = mockRouter({
+		'GET /api/chat/care': () => fakeResponse(200, { care: WORKER_CARE }),
+	});
 	try {
 		const care = await chatApi.getCare();
 		assert.deepEqual(care, WORKER_CARE);
@@ -339,7 +370,13 @@ test('工作者·缺口：站会只想工作日重复，但 recurrence 无 weekd
 	// TaskSortKey 也仅三键：排序维度没有「工作日优先」这类概念
 	const sortKeys = sharedSrc.match(/export type TaskSortKey = ([^;]+);/);
 	assert.ok(sortKeys);
-	assert.deepEqual(sortKeys[1].split('|').map((s) => s.trim().replace(/'/g, '')).sort(), ['createdAt', 'dueDate', 'priority']);
+	assert.deepEqual(
+		sortKeys[1]
+			.split('|')
+			.map((s) => s.trim().replace(/'/g, ''))
+			.sort(),
+		['createdAt', 'dueDate', 'priority'],
+	);
 
 	// 后果现场：站会建成 daily 后，夹具里它与其他每日任务无差别——
 	// 周末是否出现由后端逐日打卡记录决定，前端契约无法表达「跳过周末」

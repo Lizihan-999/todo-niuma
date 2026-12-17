@@ -15,6 +15,7 @@ export default defineConfig({
 		proxy: {
 			// 与后端实际端口保持一致：BACKEND_PORT 优先，其次 PORT，默认 3301
 			'/api': `http://localhost:${process.env.BACKEND_PORT ?? process.env.PORT ?? 3301}`,
+			'/privacy': `http://localhost:${process.env.BACKEND_PORT ?? process.env.PORT ?? 3301}`,
 		},
 	},
 });

@@ -1,3 +1,4 @@
+import { useAuth } from '../src/composables/useAuth.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -36,7 +37,11 @@ const SRC_DIR = join(HERE, '..', 'src');
 /* ============ 建任务：POST /api/tasks 形状 ============ */
 
 test('学生·建每日背单词：POST body 逐字段=TaskCreateInput，201 回 Task+daily 派生键', async () => {
-	const input: TaskCreateInput = { title: '背单词 100 个', tagIds: ['tag-eng'], recurrence: 'daily' };
+	const input: TaskCreateInput = {
+		title: '背单词 100 个',
+		tagIds: ['tag-eng'],
+		recurrence: 'daily',
+	};
 	const created = STUDENT_TASKS[0];
 	const mock = mockRouter({ 'POST /api/tasks': () => fakeResponse(201, created) });
 	try {
@@ -61,18 +66,36 @@ test('学生·建一次性作业：响应体逐字节不含 doneToday/streak（r
 	const hw = STUDENT_TASKS[1]; // 高数作业 ch3
 	const mock = mockRouter({ 'POST /api/tasks': () => fakeResponse(201, hw) });
 	try {
-		const result = await taskApi.create({ title: hw.title, priority: 'high', dueDate: hw.dueDate, tagIds: ['tag-math'] });
+		const result = await taskApi.create({
+			title: hw.title,
+			priority: 'high',
+			dueDate: hw.dueDate,
+			tagIds: ['tag-math'],
+		});
 		assert.equal(result.recurrence, 'once');
 		assert.equal('doneToday' in result, false);
 		assert.equal('streak' in result, false);
-		assert.deepEqual(Object.keys(result).sort(), ['completed', 'createdAt', 'description', 'dueDate', 'id', 'priority', 'recurrence', 'tagIds', 'title', 'updatedAt']);
+		assert.deepEqual(Object.keys(result).sort(), [
+			'completed',
+			'createdAt',
+			'description',
+			'dueDate',
+			'id',
+			'priority',
+			'recurrence',
+			'tagIds',
+			'title',
+			'updatedAt',
+		]);
 	} finally {
 		mock.restore();
 	}
 });
 
 test('学生·每日打卡：PATCH completed:true → 响应回带 doneToday=true、streak 6→7', async () => {
-	const mock = mockRouter({ 'PATCH /api/tasks/task-word': () => fakeResponse(200, STUDENT_WORD_CHECKED) });
+	const mock = mockRouter({
+		'PATCH /api/tasks/task-word': () => fakeResponse(200, STUDENT_WORD_CHECKED),
+	});
 	try {
 		const updated = await taskApi.update('task-word', { completed: true });
 		assert.deepEqual(mock.calls[0].body, { completed: true });
@@ -92,9 +115,17 @@ test('学生·每日打卡：PATCH completed:true → 响应回带 doneToday=tru
 test('学生·列表筛选：tagId+completed+sortBy+order 序列化为约定 query；空 query 无 ?', async () => {
 	const mock = mockRouter({ 'GET /api/tasks': () => fakeResponse(200, STUDENT_TASKS) });
 	try {
-		const list = await taskApi.list({ tagId: 'tag-eng', completed: false, sortBy: 'dueDate', order: 'asc' });
+		const list = await taskApi.list({
+			tagId: 'tag-eng',
+			completed: false,
+			sortBy: 'dueDate',
+			order: 'asc',
+		});
 		// URLSearchParams 按 taskApi.list 的 set 顺序拼接（client.ts L108-114）
-		assert.equal(mock.calls[0].url, '/api/tasks?tagId=tag-eng&completed=false&sortBy=dueDate&order=asc');
+		assert.equal(
+			mock.calls[0].url,
+			'/api/tasks?tagId=tag-eng&completed=false&sortBy=dueDate&order=asc',
+		);
 		assert.deepEqual(list, STUDENT_TASKS);
 
 		await taskApi.list();
@@ -147,13 +178,20 @@ test('学生·乐观更新失败回滚：PATCH 400 → tasks 还原快照且 err
 /* ============ 标签 CRUD（标签=科目） ============ */
 
 test('学生·标签 CRUD：建科目/改名/删除 全链路，删除命中筛选中标签时 activeTagId 复位', async () => {
-	const newTag = { id: 'tag-physics', name: '物理', color: '#ff6ec7', createdAt: new Date().toISOString() };
+	const newTag = {
+		id: 'tag-physics',
+		name: '物理',
+		color: '#ff6ec7',
+		createdAt: new Date().toISOString(),
+	};
 	const mock = mockRouter({
 		'GET /api/tags': () => fakeResponse(200, STUDENT_TAGS),
 		'POST /api/tags': () => fakeResponse(201, newTag),
-		'PATCH /api/tags/tag-math': () => fakeResponse(200, { ...STUDENT_TAGS[0], name: '数学（提高班）' }),
+		'PATCH /api/tags/tag-math': () =>
+			fakeResponse(200, { ...STUDENT_TAGS[0], name: '数学（提高班）' }),
 		'DELETE /api/tags/tag-pe': () => fakeResponse(204, undefined),
 	});
+	useAuth().user.value = { id: 'fixture-user', username: 'fixture' };
 	const vm = useTags();
 	try {
 		await vm.fetchTags();
@@ -169,7 +207,10 @@ test('学生·标签 CRUD：建科目/改名/删除 全链路，删除命中筛�
 		assert.equal(vm.activeTagId.value, 'tag-pe');
 		await vm.removeTag('tag-pe');
 		assert.equal(vm.activeTagId.value, undefined);
-		assert.equal(vm.tags.value.some((t) => t.id === 'tag-pe'), false);
+		assert.equal(
+			vm.tags.value.some((t) => t.id === 'tag-pe'),
+			false,
+		);
 		assert.equal(mock.calls[2].method, 'DELETE');
 
 		// 改名走 tagApi 层契约：PATCH /api/tags/:id 回全量 Tag
@@ -179,6 +220,7 @@ test('学生·标签 CRUD：建科目/改名/删除 全链路，删除命中筛�
 		assert.equal(updated.name, '数学（提高班）');
 	} finally {
 		vm.reset();
+		useAuth().user.value = null;
 		mock.restore();
 	}
 });
@@ -207,7 +249,12 @@ test('学生·KB：list 解包 { items }、q 走 encodeURIComponent、单条创�
 		await kbApi.list('中值定理 & 罗尔');
 		assert.equal(mock.calls[1].url, `/api/kb/items?q=${encodeURIComponent('中值定理 & 罗尔')}`);
 
-		const input: KbCreateInput = { title: '高数笔记·中值定理', content: STUDENT_KB[0].content, source: 'note', sourceRef: '高数笔记.md' };
+		const input: KbCreateInput = {
+			title: '高数笔记·中值定理',
+			content: STUDENT_KB[0].content,
+			source: 'note',
+			sourceRef: '高数笔记.md',
+		};
 		assert.deepEqual(await kbApi.create(input), STUDENT_KB[0]);
 		assert.deepEqual(mock.calls[2].body, input);
 
@@ -220,7 +267,8 @@ test('学生·KB：list 解包 { items }、q 走 encodeURIComponent、单条创�
 
 test('学生·KB 重复内容 409：ApiError 透传后端文案，isUnauthorized=false', async () => {
 	const mock = mockRouter({
-		'POST /api/kb/items': () => fakeResponse(409, { error: '这条知识库里早就有了，不用反复塞（内容重复）' }),
+		'POST /api/kb/items': () =>
+			fakeResponse(409, { error: '这条知识库里早就有了，不用反复塞（内容重复）' }),
 	});
 	try {
 		await assert.rejects(
@@ -247,7 +295,9 @@ test('学生·KB 徽章：.md 笔记→Markdown 徽章、pdf 源→PDF 徽章（
 /* ============ AI 军师 parse-text 拆解 ============ */
 
 test('学生·AI 拆解：POST /api/ai/parse-text 回 { items, reply, dropped }，items 逐条=AiDraftTask', async () => {
-	const mock = mockRouter({ 'POST /api/ai/parse-text': () => fakeResponse(200, STUDENT_AI_PARSE) });
+	const mock = mockRouter({
+		'POST /api/ai/parse-text': () => fakeResponse(200, STUDENT_AI_PARSE),
+	});
 	try {
 		const result = await aiApi.parseText({ text: '期末周要复习高数还要整理作文模板' });
 		assert.deepEqual(mock.calls[0].body, { text: '期末周要复习高数还要整理作文模板' });
@@ -273,7 +323,11 @@ test('学生·草稿入库：非法日期/未勾选被 submittable 过滤，batc
 	try {
 		draftsVm.load(
 			[
-				{ title: '复习高数 ch3', priority: 'high', dueDate: STUDENT_AI_PARSE.items[0].dueDate },
+				{
+					title: '复习高数 ch3',
+					priority: 'high',
+					dueDate: STUDENT_AI_PARSE.items[0].dueDate,
+				},
 				{ title: '整理英语作文模板', priority: 'medium' },
 				{ title: '日期写歪的草稿', priority: 'low', dueDate: '下周五' }, // 非法日期 → 过滤
 			],
@@ -292,7 +346,17 @@ test('学生·草稿入库：非法日期/未勾选被 submittable 过滤，batc
 		// 提交键集 ⊆ TaskCreateInput 契约（title/description/priority/dueDate），本地态 checked/key 不外泄
 		for (const t of body.tasks) {
 			for (const k of Object.keys(t)) {
-				assert.ok(['title', 'description', 'priority', 'dueDate', 'tagIds', 'recurrence'].includes(k), `意外键 ${k}`);
+				assert.ok(
+					[
+						'title',
+						'description',
+						'priority',
+						'dueDate',
+						'tagIds',
+						'recurrence',
+					].includes(k),
+					`意外键 ${k}`,
+				);
 			}
 		}
 		assert.equal(draftsVm.drafts.value.length, 0); // 提交成功后清空
@@ -325,7 +389,10 @@ test('学生·缺口：「每周模考/每月还花呗」表达不了——枚�
 	const m = sharedSrc.match(/export type Recurrence = ([^;]+);/);
 	assert.ok(m, 'shared 应导出 Recurrence 类型');
 	assert.deepEqual(
-		m[1].split('|').map((s) => s.trim().replace(/'/g, '')).sort(),
+		m[1]
+			.split('|')
+			.map((s) => s.trim().replace(/'/g, ''))
+			.sort(),
 		['daily', 'once'],
 	);
 
@@ -350,7 +417,11 @@ test('学生·缺口：「每周模考/每月还花呗」表达不了——枚�
 /* ============ chat 会话 / 消息 / 记忆 / 关怀 形状 ============ */
 
 test('学生·chat：listSessions 裸数组归一、getSession 展开形状、消息 role∈三值、memories/care 契约', async () => {
-	const detail = { ...STUDENT_SESSIONS[0], messages: STUDENT_MESSAGES, usage: { tokensIn: 1200, tokensOut: 350 } };
+	const detail = {
+		...STUDENT_SESSIONS[0],
+		messages: STUDENT_MESSAGES,
+		usage: { tokensIn: 1200, tokensOut: 350 },
+	};
 	const mock = mockRouter({
 		'GET /api/chat/sessions': () => fakeResponse(200, STUDENT_SESSIONS), // 后端真相：裸数组
 		'GET /api/chat/sessions/sess-stu-1': () => fakeResponse(200, detail),
@@ -390,7 +461,9 @@ test('学生·关怀静默降级：care:null 与非 200 异常一律吞成 null�
 	} finally {
 		mock.restore();
 	}
-	const mock2 = mockRouter({ 'GET /api/chat/care': () => fakeResponse(503, { error: '关怀今天歇工' }) });
+	const mock2 = mockRouter({
+		'GET /api/chat/care': () => fakeResponse(503, { error: '关怀今天歇工' }),
+	});
 	try {
 		assert.equal(await chatApi.getCare(), null); // 被动增益：503 也吞成 null
 	} finally {

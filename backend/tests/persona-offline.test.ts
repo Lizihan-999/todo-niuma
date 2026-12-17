@@ -65,7 +65,11 @@ function beijingDayOffset(offset: number): string {
 }
 
 /** 每日任务夹具（可选预置完成历史 doneDates，模拟存量打卡） */
-function makeDailyTask(id: string, title: string, doneDates: string[] = []): Task & { doneDates?: string[] } {
+function makeDailyTask(
+	id: string,
+	title: string,
+	doneDates: string[] = [],
+): Task & { doneDates?: string[] } {
 	return {
 		id,
 		title,
@@ -110,7 +114,11 @@ test('学生：科目标签 CRUD + 重名唯一约束（duplicate → 路由 409
 	const repo = new JsonRepo();
 
 	// 建三个科目标签
-	for (const t of [makeTag('sub-math', '数学', '#ff0000'), makeTag('sub-eng', '英语'), makeTag('sub-phy', '物理')]) {
+	for (const t of [
+		makeTag('sub-math', '数学', '#ff0000'),
+		makeTag('sub-eng', '英语'),
+		makeTag('sub-phy', '物理'),
+	]) {
 		const out = await repo.createTag('local', t);
 		assert.equal(out.duplicate, false, `建标签 ${t.name} 不应重复`);
 		assert.deepEqual(out.tag, t);
@@ -169,7 +177,11 @@ test('学生：once 任务 CRUD 全流程（create/list/update/delete）+ 结局
 	await repo.createTag('local', makeTag('sub-math', '数学'));
 
 	// create
-	const hw = makeOnceTask('stu-hw-1', '高数习题 3.2', { dueDate: '2026-09-10', priority: 'high', tagIds: ['sub-math'] });
+	const hw = makeOnceTask('stu-hw-1', '高数习题 3.2', {
+		dueDate: '2026-09-10',
+		priority: 'high',
+		tagIds: ['sub-math'],
+	});
 	await repo.createTask('local', hw);
 	let list = await repo.listTasks('local');
 	assert.equal(list.length, 1);
@@ -178,7 +190,10 @@ test('学生：once 任务 CRUD 全流程（create/list/update/delete）+ 结局
 	assert.equal(list[0].recurrence, 'once');
 
 	// update：改标题 + 清除 dueDate（dueDate:null → 删除键）
-	const upd = await repo.updateTask('local', 'stu-hw-1', { title: '高数习题 3.2（订正）', dueDate: null });
+	const upd = await repo.updateTask('local', 'stu-hw-1', {
+		title: '高数习题 3.2（订正）',
+		dueDate: null,
+	});
 	assert.ok(upd);
 	assert.equal(upd!.title, '高数习题 3.2（订正）');
 	assert.equal('dueDate' in upd!, false, 'dueDate:null 应清除');
@@ -199,15 +214,38 @@ test('学生：每日背单词 daily + streak（连续/宽限/断签/去重，da
 	const today = todayBeijing();
 
 	// 纯函数 computeStreak 语义穷举
-	assert.equal(computeStreak([beijingDayOffset(0), beijingDayOffset(-1), beijingDayOffset(-2)], today), 3, '今天在内连续 3 天');
-	assert.equal(computeStreak([beijingDayOffset(-1), beijingDayOffset(-2)], today), 2, '宽限态：今天没打但昨天打了 → 连续未断');
-	assert.equal(computeStreak([beijingDayOffset(0), beijingDayOffset(-2)], today), 1, '中间缺昨天 → 只数到今天');
-	assert.equal(computeStreak([beijingDayOffset(-2), beijingDayOffset(-3)], today), 0, '昨天/今天都没打 → 断签 0');
-	assert.equal(computeStreak([beijingDayOffset(0), beijingDayOffset(0), beijingDayOffset(-1)], today), 2, '入参含重复 → Set 去重后正确');
+	assert.equal(
+		computeStreak([beijingDayOffset(0), beijingDayOffset(-1), beijingDayOffset(-2)], today),
+		3,
+		'今天在内连续 3 天',
+	);
+	assert.equal(
+		computeStreak([beijingDayOffset(-1), beijingDayOffset(-2)], today),
+		2,
+		'宽限态：今天没打但昨天打了 → 连续未断',
+	);
+	assert.equal(
+		computeStreak([beijingDayOffset(0), beijingDayOffset(-2)], today),
+		1,
+		'中间缺昨天 → 只数到今天',
+	);
+	assert.equal(
+		computeStreak([beijingDayOffset(-2), beijingDayOffset(-3)], today),
+		0,
+		'昨天/今天都没打 → 断签 0',
+	);
+	assert.equal(
+		computeStreak([beijingDayOffset(0), beijingDayOffset(0), beijingDayOffset(-1)], today),
+		2,
+		'入参含重复 → Set 去重后正确',
+	);
 	assert.equal(computeStreak([], today), 0, '无记录 → 0');
 
 	// 经 JsonRepo：预置过去两天打卡，今天签到 → streak=3、doneToday=true
-	const word = makeDailyTask('stu-word', '每日背单词 30 个', [beijingDayOffset(-1), beijingDayOffset(-2)]);
+	const word = makeDailyTask('stu-word', '每日背单词 30 个', [
+		beijingDayOffset(-1),
+		beijingDayOffset(-2),
+	]);
 	db.tasks.push(word as Task);
 
 	const before = (await repo.listTasks('local')).find((t) => t.id === 'stu-word')!;
@@ -264,11 +302,17 @@ test('上班族：批量入库（≤20）—— repo.createTasks 落库语义 + 
 			checkRecurrence(item.recurrence),
 		]),
 	);
-	assert.equal(perItem.every((e) => e === null), true, '20 条应全部通过校验');
+	assert.equal(
+		perItem.every((e) => e === null),
+		true,
+		'20 条应全部通过校验',
+	);
 	// 路由层把任一非 null 拼成「第 N 条：…」整体 400；此处演示第 3 条非法时的定位
 	perItem[2] = checkTitle(''); // 模拟第 3 条标题为空
 	const errors: string[] = [];
-	perItem.forEach((e, idx) => { if (e) errors.push(`第 ${idx + 1} 条：${e}`); });
+	perItem.forEach((e, idx) => {
+		if (e) errors.push(`第 ${idx + 1} 条：${e}`);
+	});
 	assert.equal(errors.length, 1);
 	assert.match(errors[0], /^第 3 条：/, '批量错误应指明第几条（路由 400 文案）');
 });
@@ -282,9 +326,22 @@ test('上班族：项目/部门标签 + 会议/交付/OKR 任务（priority + du
 	await repo.createTag('local', makeTag('dept-rd', '研发部'));
 
 	// 会议（今日）、交付（带 dueDate+high）、OKR（无 dueDate）
-	await repo.createTask('local', makeOnceTask('work-standup-report', '季度 OKR 复盘', { tagIds: ['proj-a', 'dept-rd'] }));
-	await repo.createTask('local', makeOnceTask('work-deliver', '交付 v2.1 上线包', { priority: 'high', dueDate: beijingDayOffset(2), tagIds: ['proj-a'] }));
-	await repo.createTask('local', makeOnceTask('work-meeting', '需求评审会', { tagIds: ['dept-rd'] }));
+	await repo.createTask(
+		'local',
+		makeOnceTask('work-standup-report', '季度 OKR 复盘', { tagIds: ['proj-a', 'dept-rd'] }),
+	);
+	await repo.createTask(
+		'local',
+		makeOnceTask('work-deliver', '交付 v2.1 上线包', {
+			priority: 'high',
+			dueDate: beijingDayOffset(2),
+			tagIds: ['proj-a'],
+		}),
+	);
+	await repo.createTask(
+		'local',
+		makeOnceTask('work-meeting', '需求评审会', { tagIds: ['dept-rd'] }),
+	);
 
 	// 按标签筛选（routes/tasks.ts?tagId= 的等价逻辑）：项目A → 2 条
 	const all = await repo.listTasks('local');
@@ -294,8 +351,15 @@ test('上班族：项目/部门标签 + 会议/交付/OKR 任务（priority + du
 	// 级联删除：删「项目A」标签 → 所有任务 tagIds 剔除该 id，其它标签保留
 	assert.equal(await repo.deleteTag('local', 'proj-a'), true);
 	const afterDel = await repo.listTasks('local');
-	assert.equal(afterDel.every((t) => !t.tagIds.includes('proj-a')), true, '级联：项目A 从所有任务剔除');
-	assert.ok(afterDel.find((t) => t.id === 'work-standup-report')!.tagIds.includes('dept-rd'), '研发部标签保留');
+	assert.equal(
+		afterDel.every((t) => !t.tagIds.includes('proj-a')),
+		true,
+		'级联：项目A 从所有任务剔除',
+	);
+	assert.ok(
+		afterDel.find((t) => t.id === 'work-standup-report')!.tagIds.includes('dept-rd'),
+		'研发部标签保留',
+	);
 	assert.equal((await repo.listTags('local')).length, 1, '只剩研发部');
 
 	// 删不存在的标签 → false（路由先预检 → 404）
@@ -319,7 +383,11 @@ test('上班族：工作日每日站会 daily 打卡 + 防御纵深（updateTask
 	const upd = await repo.updateTask('local', 'work-standup', { completed: false });
 	assert.ok(upd);
 	assert.equal(upd!.completed, true, '每日任务：updateTask 忽略 fields.completed，仍取派生值');
-	assert.equal((db.tasks.find((t) => t.id === 'work-standup') as any).completed, false, 'completed 列恒 false');
+	assert.equal(
+		(db.tasks.find((t) => t.id === 'work-standup') as any).completed,
+		false,
+		'completed 列恒 false',
+	);
 
 	// 取消今日打卡 → streak 归 0
 	const r2 = await repo.setDailyCompletion('local', 'work-standup', false);
@@ -340,9 +408,18 @@ test('自由工作者：多客户任务只能靠标签硬凑（客户维度无�
 	await repo.createTag('local', makeTag('client-yi', '客户乙'));
 	await repo.createTag('local', makeTag('biz-design', '业务线-设计'));
 
-	await repo.createTask('local', makeOnceTask('fl-jia-1', '客户甲：官网首页设计', { tagIds: ['client-jia', 'biz-design'] }));
-	await repo.createTask('local', makeOnceTask('fl-jia-2', '客户甲：品牌 VI 延展', { tagIds: ['client-jia'] }));
-	await repo.createTask('local', makeOnceTask('fl-yi-1', '客户乙：小程序原型', { tagIds: ['client-yi', 'biz-design'] }));
+	await repo.createTask(
+		'local',
+		makeOnceTask('fl-jia-1', '客户甲：官网首页设计', { tagIds: ['client-jia', 'biz-design'] }),
+	);
+	await repo.createTask(
+		'local',
+		makeOnceTask('fl-jia-2', '客户甲：品牌 VI 延展', { tagIds: ['client-jia'] }),
+	);
+	await repo.createTask(
+		'local',
+		makeOnceTask('fl-yi-1', '客户乙：小程序原型', { tagIds: ['client-yi', 'biz-design'] }),
+	);
 
 	const all = await repo.listTasks('local');
 	// 唯一的「按客户切分」手段 = tagIds.includes(客户标签 id)
@@ -373,7 +450,11 @@ test('缺口演示：weekly/monthly recurrence 被 validate 拒绝（实证 once
 	assert.equal(checkRecurrence('daily'), null);
 	// 自由工作者/学生/上班族常见的周期诉求全部被拒（路由 → 400 recurrence must be one of 'once' | 'daily'）
 	for (const bad of ['weekly', 'monthly', 'yearly', 'weekdays', 'WEEKLY', '', 'every-monday']) {
-		assert.match(checkRecurrence(bad)!, /recurrence must be one of 'once' \| 'daily'/, `${bad || '(空)'} 应被拒绝`);
+		assert.match(
+			checkRecurrence(bad)!,
+			/recurrence must be one of 'once' \| 'daily'/,
+			`${bad || '(空)'} 应被拒绝`,
+		);
 	}
 	// 非字符串同样拒绝
 	assert.match(checkRecurrence(7)!, /recurrence must be one of/);
@@ -388,7 +469,10 @@ test('缺口演示：自由工作者「每月报税」无法用 recurrence 表�
 	//  - 'monthly' 被 checkRecurrence 拒绝（上一用例已证）；
 	//  - 退而用 'daily' → 语义错误：会要求「每天」打卡，且派生 streak/doneToday 逼用户天天勾；
 	//  - 只能用 'once' → 无自动重复：每月都要人工重建，且 once 任务不派生任何周期字段。
-	const tax = makeOnceTask('fl-tax', '本月报税（15 日前）', { dueDate: '2026-09-15', priority: 'high' });
+	const tax = makeOnceTask('fl-tax', '本月报税（15 日前）', {
+		dueDate: '2026-09-15',
+		priority: 'high',
+	});
 	await repo.createTask('local', tax);
 
 	const listed = (await repo.listTasks('local')).find((t) => t.id === 'fl-tax')!;
@@ -419,21 +503,41 @@ test('错误码/结局值映射：repo 结局 → 路由 HTTP 状态（离线等
 	assert.equal(await repo.deleteTask('local', 'ghost'), false, '→ 路由 404');
 
 	// 404 / fall-through：每日打卡对不存在/非每日任务
-	assert.equal((await repo.setDailyCompletion('local', 'ghost', true)).status, 'not_found', '→ 路由 404');
+	assert.equal(
+		(await repo.setDailyCompletion('local', 'ghost', true)).status,
+		'not_found',
+		'→ 路由 404',
+	);
 	db.tasks.push(makeOnceTask('once-x', '一次性'));
-	assert.equal((await repo.setDailyCompletion('local', 'once-x', true)).status, 'not_daily', '→ 路由 fall-through 到 updateTask');
+	assert.equal(
+		(await repo.setDailyCompletion('local', 'once-x', true)).status,
+		'not_daily',
+		'→ 路由 fall-through 到 updateTask',
+	);
 
 	// 409：标签重名（create 与 rename 两条路径）
 	await repo.createTag('local', makeTag('t1', '客户甲'));
-	assert.equal((await repo.createTag('local', makeTag('t2', '客户甲'))).duplicate, true, '→ 路由 409');
+	assert.equal(
+		(await repo.createTag('local', makeTag('t2', '客户甲'))).duplicate,
+		true,
+		'→ 路由 409',
+	);
 	await repo.createTag('local', makeTag('t3', '客户乙'));
-	assert.equal((await repo.updateTag('local', 't3', { name: '客户甲' })).duplicate, true, '→ 路由 409');
+	assert.equal(
+		(await repo.updateTag('local', 't3', { name: '客户甲' })).duplicate,
+		true,
+		'→ 路由 409',
+	);
 
 	// 400：字段校验错误串（路由包成 { error }）
 	assert.match(checkTagName('')!, /non-empty/);
 	assert.match(checkTagName('x'.repeat(TAG_NAME_MAX_LENGTH + 1))!, /at most 30/);
 	assert.match(checkTagColor('')!, /non-empty/);
-	assert.match(combineErrors([checkTitle(''), checkPriority('nope')])!, /non-empty.*priority/, 'combineErrors 合并多条');
+	assert.match(
+		combineErrors([checkTitle(''), checkPriority('nope')])!,
+		/non-empty.*priority/,
+		'combineErrors 合并多条',
+	);
 	assert.equal(combineErrors([null, null]), null, '全合法 → null（不报 400）');
 
 	// 优先级白名单与 shared 契约一致
@@ -468,12 +572,38 @@ test('覆盖边界声明：TodoRepo 离线契约只含 tasks/tags/auth/profile/d
 	//   routes/ai.ts（AI 拆解，依赖用户自带百炼 Key）。无云库时这些路由直接 503，离线不可测。
 	const repo = new JsonRepo() as unknown as Record<string, unknown>;
 	// 已覆盖的离线契约方法（存在）
-	for (const m of ['listTasks', 'createTask', 'updateTask', 'deleteTask', 'createTasks', 'listTags', 'createTag', 'updateTag', 'deleteTag', 'setDailyCompletion', 'countRecentCompletions', 'getProfile', 'updateProfile']) {
+	for (const m of [
+		'listTasks',
+		'createTask',
+		'updateTask',
+		'deleteTask',
+		'createTasks',
+		'listTags',
+		'createTag',
+		'updateTag',
+		'deleteTag',
+		'setDailyCompletion',
+		'countRecentCompletions',
+		'getProfile',
+		'updateProfile',
+	]) {
 		assert.equal(typeof repo[m], 'function', `${m} 应在 JsonRepo 上（离线可测）`);
 	}
 	// Postgres-only 能力不在 JsonRepo 上（离线不覆盖，佐证边界）
-	for (const absent of ['listKbItems', 'createKbItem', 'searchKb', 'listChatSessions', 'appendChatMessage', 'listMemories', 'decomposeTasks']) {
-		assert.equal(repo[absent], undefined, `${absent} 不在 JsonRepo（Postgres-only，离线不覆盖）`);
+	for (const absent of [
+		'listKbItems',
+		'createKbItem',
+		'searchKb',
+		'listChatSessions',
+		'appendChatMessage',
+		'listMemories',
+		'decomposeTasks',
+	]) {
+		assert.equal(
+			repo[absent],
+			undefined,
+			`${absent} 不在 JsonRepo（Postgres-only，离线不覆盖）`,
+		);
 	}
 	// STREAK_WINDOW_DAYS 是 streak 历史窗口上限（daily.ts），离线派生同样受其约束
 	assert.equal(typeof STREAK_WINDOW_DAYS, 'number');

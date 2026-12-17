@@ -1,53 +1,60 @@
 {
-  "services": {
-    "frontend": {
-      "root": "frontend",
-      "framework": "vite"
-    },
-    "backend": {
-      "root": "backend",
-      "functions": {
-        "src/app.ts": {
-          "maxDuration": 300
-        }
-      },
-      "entrypoint": "src/app.ts"
-    }
-  },
-  "headers": [
-    {
-      "source": "/",
-      "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "no-cache"
-        }
-      ]
-    },
-    {
-      "source": "/index.html",
-      "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "no-cache"
-        }
-      ]
-    }
-  ],
-  "rewrites": [
-    {
-      "source": "/api(/.*)?",
-      "destination": {
-        "type": "service",
-        "service": "backend"
-      }
-    },
-    {
-      "source": "/(.*)",
-      "destination": {
-        "type": "service",
-        "service": "frontend"
-      }
-    }
-  ]
+	"services": {
+		"frontend": {
+			"root": "frontend",
+			"framework": "vite"
+		},
+		"backend": {
+			"root": "backend",
+			"functions": {
+				"src/app.ts": {
+					"maxDuration": 300
+				}
+			},
+			"entrypoint": "src/app.ts"
+		}
+	},
+	"headers": [
+		{
+			"source": "/",
+			"headers": [
+				{
+					"key": "Cache-Control",
+					"value": "no-cache"
+				}
+			]
+		},
+		{
+			"source": "/index.html",
+			"headers": [
+				{
+					"key": "Cache-Control",
+					"value": "no-cache"
+				}
+			]
+		}
+	],
+	"rewrites": [
+		{
+			"source": "/api(/.*)?",
+			"destination": {
+				"type": "service",
+				"service": "backend"
+			}
+		},
+		{
+			"source": "/privacy",
+			"destination": {
+				"type": "service",
+				"service": "backend"
+			}
+		},
+		{
+			"source": "/(.*)",
+			"destination": {
+				"type": "service",
+				"service": "frontend"
+			}
+		}
+	]
 }

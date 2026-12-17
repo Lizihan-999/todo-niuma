@@ -2,7 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 // 未覆盖的纯函数 util：tokenBudget 的显示与计价（backend 已覆盖 safeSlice/kbBadge，此处不重复）。
-import { formatCny, formatTokens, estimateCost, estimateAudioCost } from '../src/utils/tokenBudget.js';
+import {
+	formatCny,
+	formatTokens,
+	estimateCost,
+	estimateAudioCost,
+} from '../src/utils/tokenBudget.js';
 
 /* ============ formatCny ============ */
 
@@ -107,7 +112,10 @@ test('estimateAudioCost: 默认模型 qwen3-asr-flash 命中精确档 → estima
 test('estimateAudioCost: 显式精确档 + 大小写/-latest 归一后仍命中精确档', () => {
 	assert.deepEqual(estimateAudioCost(60, 'qwen3-asr-flash'), { cny: 0.0132, estimated: false });
 	// normalizeModelId：小写化 + 剥 -latest → 'qwen3-asr-flash'，仍走精确档
-	assert.deepEqual(estimateAudioCost(60, 'Qwen3-ASR-Flash-Latest'), { cny: 0.0132, estimated: false });
+	assert.deepEqual(estimateAudioCost(60, 'Qwen3-ASR-Flash-Latest'), {
+		cny: 0.0132,
+		estimated: false,
+	});
 });
 
 test('estimateAudioCost: paraformer 前缀档 → 0.00024/s 且 estimated=true', () => {

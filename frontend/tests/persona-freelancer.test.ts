@@ -1,10 +1,18 @@
+import { useAuth } from '../src/composables/useAuth.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import type { KbItem, Tag, Task, TaskCreateInput, TaskUpdateInput, UserProfile } from '@todo/shared';
+import type {
+	KbItem,
+	Tag,
+	Task,
+	TaskCreateInput,
+	TaskUpdateInput,
+	UserProfile,
+} from '@todo/shared';
 
 // 画像冒烟（自由工作者）：多客户全靠标签=客户/业务线、Token 计费敏感、
 // 每月报税表达不了。全离线 fetch-mock，零后端/零 DB/零网络。
@@ -37,10 +45,14 @@ test('自由者·客户标签 CRUD：建「客户Z」→ 列表追加 → 删除
 		'POST /api/tags': () => fakeResponse(201, clientZ),
 		'DELETE /api/tags/tag-client-z': () => fakeResponse(204, undefined),
 	});
+	useAuth().user.value = { id: 'fixture-user', username: 'fixture' };
 	const vm = useTags();
 	try {
 		await vm.fetchTags();
-		assert.deepEqual(vm.tags.value.map((t) => t.name), ['客户X', '客户Y', '自营业务', '财税']);
+		assert.deepEqual(
+			vm.tags.value.map((t) => t.name),
+			['客户X', '客户Y', '自营业务', '财税'],
+		);
 
 		const created = await vm.createTag({ name: '客户Z' }); // 新客户 = 新标签，没有别的入口
 		assert.deepEqual(created, clientZ);
@@ -49,9 +61,13 @@ test('自由者·客户标签 CRUD：建「客户Z」→ 列表追加 → 删除
 		vm.setActiveTag('tag-client-z');
 		await vm.removeTag('tag-client-z'); // 客户流失 → 删标签
 		assert.equal(vm.activeTagId.value, undefined);
-		assert.equal(vm.tags.value.some((t) => t.id === 'tag-client-z'), false);
+		assert.equal(
+			vm.tags.value.some((t) => t.id === 'tag-client-z'),
+			false,
+		);
 	} finally {
 		vm.reset();
+		useAuth().user.value = null;
 		mock.restore();
 	}
 });
@@ -65,7 +81,10 @@ test('自由者·按客户过滤：GET /api/tasks?tagId=客户X + dueDate 排序
 	try {
 		const list = await taskApi.list({ tagId: 'tag-client-x', sortBy: 'dueDate', order: 'asc' });
 		assert.equal(mock.calls[0].url, '/api/tasks?tagId=tag-client-x&sortBy=dueDate&order=asc');
-		assert.deepEqual(list.map((t) => t.id), ['task-x-copy', 'task-x-site']); // +1 天 → +3 天
+		assert.deepEqual(
+			list.map((t) => t.id),
+			['task-x-copy', 'task-x-site'],
+		); // +1 天 → +3 天
 		assert.ok(list.every((t) => t.tagIds.includes('tag-client-x')));
 	} finally {
 		mock.restore();
@@ -91,6 +110,7 @@ test('自由者·多客户混排视图：fetchTasks 后按客户分组只能靠 
 		assert.equal('clientId' in vm.tasks.value[0], false);
 	} finally {
 		vm.reset();
+		useAuth().user.value = null;
 		mock.restore();
 	}
 });
@@ -108,13 +128,16 @@ test('自由者·改派客户（改 tagIds）：PATCH 乐观更新成功回写�
 		const updated = await vm.updateTask('task-brand', { tagIds: ['tag-client-y'] });
 		assert.deepEqual(mock.calls[1].body, { tagIds: ['tag-client-y'] });
 		assert.deepEqual(updated.tagIds, ['tag-client-y']);
-		assert.deepEqual(vm.tasks.value.find((t) => t.id === 'task-brand')?.tagIds, ['tag-client-y']);
+		assert.deepEqual(vm.tasks.value.find((t) => t.id === 'task-brand')?.tagIds, [
+			'tag-client-y',
+		]);
 
 		await assert.rejects(() => vm.updateTask('task-tax', { tagIds: [] }), ApiError);
 		// 回滚：报税任务的标签恢复快照值
 		assert.deepEqual(vm.tasks.value.find((t) => t.id === 'task-tax')?.tagIds, ['tag-tax']);
 	} finally {
 		vm.reset();
+		useAuth().user.value = null;
 		mock.restore();
 	}
 });
@@ -124,14 +147,27 @@ test('自由者·缺口：契约里没有任何客户维度字段——Task/Tag 
 	// customer/client/company/project/业务线 一律不存在，客户维度只能靠 tagIds 凑
 	const taskKeys = new Set(Object.keys(FREELANCER_TASKS[0]));
 	const tagKeys = new Set(Object.keys(FREELANCER_TAGS[0]));
-	for (const forbidden of ['customer', 'clientId', 'company', 'project', 'businessLine', 'persona', 'role', 'occupation']) {
+	for (const forbidden of [
+		'customer',
+		'clientId',
+		'company',
+		'project',
+		'businessLine',
+		'persona',
+		'role',
+		'occupation',
+	]) {
 		assert.equal(taskKeys.has(forbidden), false, `Task 不应有 ${forbidden}`);
 		assert.equal(tagKeys.has(forbidden), false, `Tag 不应有 ${forbidden}`);
 	}
 	// Tag 契约键集固定：id/name/color?/createdAt —— 连「标签类型」都表达不了（客户标签 vs 科目标签无差别）
-	for (const k of tagKeys) assert.ok(['id', 'name', 'color', 'createdAt'].includes(k), `Tag 意外键 ${k}`);
+	for (const k of tagKeys)
+		assert.ok(['id', 'name', 'color', 'createdAt'].includes(k), `Tag 意外键 ${k}`);
 	// 客户X 任务同时挂两个客户标签也不会有任何校验/语义区分——只是字符串数组
-	const multi: TaskCreateInput = { title: '两客户联席会', tagIds: ['tag-client-x', 'tag-client-y'] };
+	const multi: TaskCreateInput = {
+		title: '两客户联席会',
+		tagIds: ['tag-client-x', 'tag-client-y'],
+	};
 	assert.equal(Array.isArray(multi.tagIds), true);
 });
 
@@ -140,7 +176,8 @@ test('自由者·缺口：契约里没有任何客户维度字段——Task/Tag 
 test('自由者·KB 客户资料：list 解包、检索 q 编码、批量入库 deduped 计数', async () => {
 	const mock = mockRouter({
 		'GET /api/kb/items': () => fakeResponse(200, { items: FREELANCER_KB }),
-		'POST /api/kb/items/batch': () => fakeResponse(201, { items: [FREELANCER_KB[0]], deduped: 1 }),
+		'POST /api/kb/items/batch': () =>
+			fakeResponse(201, { items: [FREELANCER_KB[0]], deduped: 1 }),
 	});
 	try {
 		assert.deepEqual(await kbApi.list(), FREELANCER_KB);
@@ -148,8 +185,18 @@ test('自由者·KB 客户资料：list 解包、检索 q 编码、批量入库 
 		assert.equal(mock.calls[1].url, `/api/kb/items?q=${encodeURIComponent('合同 尾款')}`);
 
 		const result = await kbApi.createBatch([
-			{ title: '客户X 合同要点', content: FREELANCER_KB[0].content, source: 'note', sourceRef: 'contract-x.md' },
-			{ title: '客户X 合同要点', content: FREELANCER_KB[0].content, source: 'note', sourceRef: 'contract-x.md' },
+			{
+				title: '客户X 合同要点',
+				content: FREELANCER_KB[0].content,
+				source: 'note',
+				sourceRef: 'contract-x.md',
+			},
+			{
+				title: '客户X 合同要点',
+				content: FREELANCER_KB[0].content,
+				source: 'note',
+				sourceRef: 'contract-x.md',
+			},
 		]);
 		assert.equal(result.items.length, 1);
 		assert.equal(result.deduped, 1); // 重复塞同一条合同 → deduped 告知
@@ -167,7 +214,9 @@ test('自由者·KB 徽章：contract-x.md→Markdown、无 sourceRef→回落�
 /* ============ Token 计费敏感 ============ */
 
 test('自由者·本月 AI 账单：ChatJsonReply.usage → estimateCost 精确档换算 → formatCny 展示', async () => {
-	const mock = mockRouter({ 'POST /api/chat/send': () => fakeResponse(200, FREELANCER_CHAT_JSON) });
+	const mock = mockRouter({
+		'POST /api/chat/send': () => fakeResponse(200, FREELANCER_CHAT_JSON),
+	});
 	try {
 		const res = await chatApi.sendSSE({ message: '这个月军师花了多少钱？' });
 		const reply = (await res.json()) as typeof FREELANCER_CHAT_JSON;
@@ -175,7 +224,11 @@ test('自由者·本月 AI 账单：ChatJsonReply.usage → estimateCost 精确�
 		assert.equal(reply.usage.model, 'qwen-plus'); // C10-1：done 帧/JSON 模式 usage 内置末轮模型
 
 		// 换算：32000 in + 4800 out @ qwen-plus = 32×0.0008 + 4.8×0.002 = 0.0352
-		const e = estimateCost(reply.usage.prompt_tokens, reply.usage.completion_tokens, reply.usage.model);
+		const e = estimateCost(
+			reply.usage.prompt_tokens,
+			reply.usage.completion_tokens,
+			reply.usage.model,
+		);
 		assert.equal(e.estimated, false);
 		assert.equal(e.cny, 0.0352);
 		assert.equal(formatCny(e.cny), '¥0.0352');
@@ -201,7 +254,10 @@ test('自由者·省钱档对比：qwen-flash 比 qwen-max 便宜一个数量级
 });
 
 test('自由者·无钥匙 402：sendSSE 流前错误透传 AI_KEY_REQUIRED 业务码', async () => {
-	const mock = mockRouter({ 'POST /api/chat/send': () => fakeResponse(402, { error: '还没配军师钥匙', code: 'AI_KEY_REQUIRED' }) });
+	const mock = mockRouter({
+		'POST /api/chat/send': () =>
+			fakeResponse(402, { error: '还没配军师钥匙', code: 'AI_KEY_REQUIRED' }),
+	});
 	try {
 		await assert.rejects(
 			() => chatApi.sendSSE({ message: '帮我对账' }),
@@ -261,7 +317,9 @@ test('自由者·缺口：「每月报税」没有 monthly——枚举全域仅 
 	// 2) 更新也改不了重复类型：TaskUpdateInput 键集不含 recurrence（创建后不可编辑，shared 注释明说）
 	const taxPatch: TaskUpdateInput = { title: '本月报税（已交）', completed: true };
 	for (const k of Object.keys(taxPatch)) {
-		assert.ok(['title', 'description', 'completed', 'priority', 'dueDate', 'tagIds'].includes(k));
+		assert.ok(
+			['title', 'description', 'completed', 'priority', 'dueDate', 'tagIds'].includes(k),
+		);
 	}
 	assert.equal('recurrence' in taxPatch, false);
 
@@ -284,13 +342,19 @@ test('自由者·报税备料入库：AI 拆解结果形状 + KB 单条创建 20
 		'POST /api/kb/items': () => fakeResponse(201, created),
 	});
 	try {
-		const parsed = await aiApi.parseText({ text: '给客户X发报价单，顺便把发票理一理，月底要报税' });
+		const parsed = await aiApi.parseText({
+			text: '给客户X发报价单，顺便把发票理一理，月底要报税',
+		});
 		assert.equal(parsed.items.length, 2);
 		assert.equal(parsed.dropped, 2); // 报税这类「每月」诉求拆不出重复任务，只能拆成一次性条目
 		assert.equal(parsed.items[1].title, '整理本月发票');
 		assert.equal('recurrence' in parsed.items[1], false); // AiDraftTask 无 recurrence
 
-		const item: KbItem = await kbApi.create({ title: '报价单模板', content: created.content, source: 'note' });
+		const item: KbItem = await kbApi.create({
+			title: '报价单模板',
+			content: created.content,
+			source: 'note',
+		});
 		assert.deepEqual(item, created);
 		assert.equal(item.createdAt !== undefined, true);
 		assert.equal(mock.calls[1].url, '/api/kb/items');
@@ -300,7 +364,9 @@ test('自由者·报税备料入库：AI 拆解结果形状 + KB 单条创建 20
 });
 
 test('自由者·会话列表形状：title/summary 可为 null，msgCount/lastActiveAt 必有', async () => {
-	const mock = mockRouter({ 'GET /api/chat/sessions': () => fakeResponse(200, FREELANCER_SESSIONS) });
+	const mock = mockRouter({
+		'GET /api/chat/sessions': () => fakeResponse(200, FREELANCER_SESSIONS),
+	});
 	try {
 		const sessions = await chatApi.listSessions();
 		assert.deepEqual(sessions, FREELANCER_SESSIONS);

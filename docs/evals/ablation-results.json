@@ -1,0 +1,375 @@
+{
+	"mode": "offline_local",
+	"evaluationTier": "offline_blind_policy_simulation (api_calls=0, not live LLM accuracy)",
+	"datasetVersion": "2026-12-16-ablation-v1",
+	"scenarioCount": 60,
+	"maxContextTokens": 4000,
+	"generatedAt": "2026-12-16T14:47:25.231Z",
+	"paidApiCalls": 0,
+	"arms": {
+		"A": {
+			"arm": "A",
+			"n": 60,
+			"taskSuccessRate": 0.5,
+			"taskSuccessCI95": [
+				0.3773,
+				0.6227
+			],
+			"s3SuccessRate": 0,
+			"personalizationAccuracy": 0.5,
+			"personalizationCI95": [
+				0.3773,
+				0.6227
+			],
+			"constraintViolationRate": 0,
+			"staleMemoryMisuseRate": 0,
+			"avgTokens": 632,
+			"s4PureAvgTokens": 625,
+			"totalRagCalls": 0,
+			"p95LatencyMs": 0.069,
+			"byCategory": {
+				"S1_preference_override": {
+					"count": 10,
+					"taskSuccessRate": 0,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 633,
+					"ragCalls": 0
+				},
+				"S2_expired_or_undone": {
+					"count": 10,
+					"taskSuccessRate": 1,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 634,
+					"ragCalls": 0
+				},
+				"S3_raw_evidence_needle": {
+					"count": 10,
+					"taskSuccessRate": 0,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 634,
+					"ragCalls": 0
+				},
+				"S4_chitchat_or_crud_zero_rag": {
+					"count": 10,
+					"taskSuccessRate": 0.8,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 627,
+					"ragCalls": 0
+				},
+				"S5_unanswerable_noise_rejection": {
+					"count": 10,
+					"taskSuccessRate": 1,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 631,
+					"ragCalls": 0
+				},
+				"S6_goal_trajectory_feedback": {
+					"count": 10,
+					"taskSuccessRate": 0.2,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 632,
+					"ragCalls": 0
+				}
+			}
+		},
+		"B": {
+			"arm": "B",
+			"n": 60,
+			"taskSuccessRate": 0.5167,
+			"taskSuccessCI95": [
+				0.3931,
+				0.6383
+			],
+			"s3SuccessRate": 1,
+			"personalizationAccuracy": 0.5167,
+			"personalizationCI95": [
+				0.3931,
+				0.6383
+			],
+			"constraintViolationRate": 0.2,
+			"staleMemoryMisuseRate": 0.1333,
+			"avgTokens": 971,
+			"s4PureAvgTokens": 1130,
+			"totalRagCalls": 0,
+			"p95LatencyMs": 0.292,
+			"byCategory": {
+				"S1_preference_override": {
+					"count": 10,
+					"taskSuccessRate": 0.8,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 949,
+					"ragCalls": 0
+				},
+				"S2_expired_or_undone": {
+					"count": 10,
+					"taskSuccessRate": 0.2,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0.8,
+					"avgTokens": 927,
+					"ragCalls": 0
+				},
+				"S3_raw_evidence_needle": {
+					"count": 10,
+					"taskSuccessRate": 1,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 999,
+					"ragCalls": 0
+				},
+				"S4_chitchat_or_crud_zero_rag": {
+					"count": 10,
+					"taskSuccessRate": 0.9,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 1089,
+					"ragCalls": 0
+				},
+				"S5_unanswerable_noise_rejection": {
+					"count": 10,
+					"taskSuccessRate": 0,
+					"constraintViolationRate": 1,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 938,
+					"ragCalls": 0
+				},
+				"S6_goal_trajectory_feedback": {
+					"count": 10,
+					"taskSuccessRate": 0.2,
+					"constraintViolationRate": 0.2,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 923,
+					"ragCalls": 0
+				}
+			}
+		},
+		"C": {
+			"arm": "C",
+			"n": 60,
+			"taskSuccessRate": 0.4833,
+			"taskSuccessCI95": [
+				0.3617,
+				0.6069
+			],
+			"s3SuccessRate": 1,
+			"personalizationAccuracy": 0.4833,
+			"personalizationCI95": [
+				0.3617,
+				0.6069
+			],
+			"constraintViolationRate": 0.1833,
+			"staleMemoryMisuseRate": 0.15,
+			"avgTokens": 948,
+			"s4PureAvgTokens": 919,
+			"totalRagCalls": 60,
+			"p95LatencyMs": 0.335,
+			"byCategory": {
+				"S1_preference_override": {
+					"count": 10,
+					"taskSuccessRate": 0.3,
+					"constraintViolationRate": 0.5,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 961,
+					"ragCalls": 10
+				},
+				"S2_expired_or_undone": {
+					"count": 10,
+					"taskSuccessRate": 0.1,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0.9,
+					"avgTokens": 943,
+					"ragCalls": 10
+				},
+				"S3_raw_evidence_needle": {
+					"count": 10,
+					"taskSuccessRate": 1,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 1018,
+					"ragCalls": 10
+				},
+				"S4_chitchat_or_crud_zero_rag": {
+					"count": 10,
+					"taskSuccessRate": 0.9,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 922,
+					"ragCalls": 10
+				},
+				"S5_unanswerable_noise_rejection": {
+					"count": 10,
+					"taskSuccessRate": 0.4,
+					"constraintViolationRate": 0.6,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 938,
+					"ragCalls": 10
+				},
+				"S6_goal_trajectory_feedback": {
+					"count": 10,
+					"taskSuccessRate": 0.2,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 907,
+					"ragCalls": 10
+				}
+			}
+		},
+		"D": {
+			"arm": "D",
+			"n": 60,
+			"taskSuccessRate": 0.7833,
+			"taskSuccessCI95": [
+				0.6638,
+				0.8688
+			],
+			"s3SuccessRate": 0,
+			"personalizationAccuracy": 0.7833,
+			"personalizationCI95": [
+				0.6638,
+				0.8688
+			],
+			"constraintViolationRate": 0,
+			"staleMemoryMisuseRate": 0,
+			"avgTokens": 926,
+			"s4PureAvgTokens": 900,
+			"totalRagCalls": 0,
+			"p95LatencyMs": 3.823,
+			"byCategory": {
+				"S1_preference_override": {
+					"count": 10,
+					"taskSuccessRate": 0.9,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 954,
+					"ragCalls": 0
+				},
+				"S2_expired_or_undone": {
+					"count": 10,
+					"taskSuccessRate": 1,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 913,
+					"ragCalls": 0
+				},
+				"S3_raw_evidence_needle": {
+					"count": 10,
+					"taskSuccessRate": 0,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 909,
+					"ragCalls": 0
+				},
+				"S4_chitchat_or_crud_zero_rag": {
+					"count": 10,
+					"taskSuccessRate": 0.9,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 906,
+					"ragCalls": 0
+				},
+				"S5_unanswerable_noise_rejection": {
+					"count": 10,
+					"taskSuccessRate": 1,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 906,
+					"ragCalls": 0
+				},
+				"S6_goal_trajectory_feedback": {
+					"count": 10,
+					"taskSuccessRate": 0.9,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 970,
+					"ragCalls": 0
+				}
+			}
+		},
+		"E": {
+			"arm": "E",
+			"n": 60,
+			"taskSuccessRate": 0.9667,
+			"taskSuccessCI95": [
+				0.8864,
+				0.9908
+			],
+			"s3SuccessRate": 1,
+			"personalizationAccuracy": 0.9667,
+			"personalizationCI95": [
+				0.8864,
+				0.9908
+			],
+			"constraintViolationRate": 0,
+			"staleMemoryMisuseRate": 0,
+			"avgTokens": 931,
+			"s4PureAvgTokens": 762,
+			"totalRagCalls": 21,
+			"p95LatencyMs": 3.409,
+			"byCategory": {
+				"S1_preference_override": {
+					"count": 10,
+					"taskSuccessRate": 0.9,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 954,
+					"ragCalls": 0
+				},
+				"S2_expired_or_undone": {
+					"count": 10,
+					"taskSuccessRate": 1,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 913,
+					"ragCalls": 0
+				},
+				"S3_raw_evidence_needle": {
+					"count": 10,
+					"taskSuccessRate": 1,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 1039,
+					"ragCalls": 10
+				},
+				"S4_chitchat_or_crud_zero_rag": {
+					"count": 10,
+					"taskSuccessRate": 1,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 803,
+					"ragCalls": 1
+				},
+				"S5_unanswerable_noise_rejection": {
+					"count": 10,
+					"taskSuccessRate": 1,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 906,
+					"ragCalls": 10
+				},
+				"S6_goal_trajectory_feedback": {
+					"count": 10,
+					"taskSuccessRate": 0.9,
+					"constraintViolationRate": 0,
+					"staleMemoryMisuseRate": 0,
+					"avgTokens": 970,
+					"ragCalls": 0
+				}
+			}
+		}
+	},
+	"gates": {
+		"eTaskSuccessGeMaxACD": true,
+		"eS3StrictGtD": true,
+		"ePersonalizationGeMaxAC": true,
+		"eConstraintViolationLeMinACD": true,
+		"eStaleMisuseLeMinCD": true,
+		"eAvgTokensLtB": true,
+		"eS4SavingsGe30PctVsB": true
+	}
+}

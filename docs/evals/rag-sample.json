@@ -1,0 +1,215 @@
+{
+	"version": "2026-09-25-a",
+	"documents": [
+		{
+			"id": "xinghe-plan",
+			"title": "星河项目交付计划",
+			"lead": "星河项目的交付小组每周同步开发、设计和测试风险。会议记录需要写明负责人、阻塞事项和下周动作。",
+			"repeat": 8,
+			"tail": "星河项目最终验收日期是2026年10月18日，验收负责人是林工。"
+		},
+		{
+			"id": "xinghe-review",
+			"title": "星河项目中期评审纪要",
+			"lead": "星河项目中期评审安排在2026年10月8日，参会人需要提前提交演示材料。",
+			"repeat": 1,
+			"tail": "评审只检查中期成果，不代表最终验收。"
+		},
+		{
+			"id": "beichen-plan",
+			"title": "北辰项目计划",
+			"lead": "北辰项目与星河项目是两条不同的工作线。",
+			"repeat": 2,
+			"tail": "北辰项目最终验收日期是2026年11月6日。"
+		},
+		{
+			"id": "transport",
+			"title": "交通费报销规定",
+			"lead": "员工应保存交通费票据，按行程填报日期、出发地和目的地。费用单据由财务在月底统一核对。",
+			"repeat": 8,
+			"tail": "单笔交通费超过800元，需要部门负责人额外审批。"
+		},
+		{
+			"id": "meal",
+			"title": "工作餐报销规定",
+			"lead": "加班工作餐应附上消费小票和加班登记。",
+			"repeat": 1,
+			"tail": "工作餐每人每次报销上限为50元。"
+		},
+		{
+			"id": "hotel",
+			"title": "差旅住宿标准",
+			"lead": "出差前请确认城市级别和住宿预算。",
+			"repeat": 1,
+			"tail": "北京、上海等一线城市的住宿费每晚不得超过650元。"
+		},
+		{
+			"id": "urgent-trip",
+			"title": "紧急出差流程",
+			"lead": "出差申请通常先由直属主管审批。",
+			"repeat": 1,
+			"tail": "紧急出差可先订票，须在返回后两个工作日内补交审批。"
+		},
+		{
+			"id": "vacation",
+			"title": "年假申请说明",
+			"lead": "年假由员工在内部系统发起申请，主管安排工作交接。",
+			"repeat": 1,
+			"tail": "年假至少提前三个工作日申请。"
+		},
+		{
+			"id": "onboarding",
+			"title": "新员工入职清单",
+			"lead": "人事会引导新员工完成账号开通。",
+			"repeat": 1,
+			"tail": "入职第一天在前台领取工牌和门禁卡。"
+		},
+		{
+			"id": "rollout",
+			"title": "服务灰度发布手册",
+			"lead": "发布前需要完成回归测试并确认回滚负责人。",
+			"repeat": 1,
+			"tail": "新版本先放量10%的流量，观察三十分钟后再扩大范围。"
+		},
+		{
+			"id": "backup",
+			"title": "数据库备份安排",
+			"lead": "备份作业由运维平台统一调度。",
+			"repeat": 1,
+			"tail": "全量备份每天北京时间凌晨两点执行。"
+		},
+		{
+			"id": "secrets",
+			"title": "生产密钥管理",
+			"lead": "密钥按环境区分，开发人员按权限申请。",
+			"repeat": 1,
+			"tail": "生产密钥不得提交到代码仓库，应存入密钥管理系统。"
+		},
+		{
+			"id": "interview",
+			"title": "技术面试准备",
+			"lead": "面试分为项目经历和技术讨论两个部分。",
+			"repeat": 1,
+			"tail": "候选人需要准备一个可以现场演示的项目，并说明测试方法。"
+		},
+		{
+			"id": "exercise",
+			"title": "每周运动安排",
+			"lead": "运动计划强调逐步增加负荷。",
+			"repeat": 1,
+			"tail": "周三安排三十分钟慢跑，周五安排力量训练。"
+		},
+		{
+			"id": "daily-plan",
+			"title": "每日任务规划方法",
+			"lead": "在开始工作前整理当天待办。",
+			"repeat": 1,
+			"tail": "每天最多选择三个关键任务，其他事项列为候补。"
+		},
+		{
+			"id": "research",
+			"title": "用户研究计划",
+			"lead": "问卷邀请要覆盖新老用户。",
+			"repeat": 1,
+			"tail": "本轮研究至少收集120份有效问卷。"
+		},
+		{
+			"id": "release",
+			"title": "产品版本发布时间表",
+			"lead": "正式发布前进行检查和审批。",
+			"repeat": 1,
+			"tail": "需求冻结时间是2026年10月12日下午六点。"
+		},
+		{
+			"id": "retention",
+			"title": "应用日志留存政策",
+			"lead": "日志只记录必要的诊断字段。",
+			"repeat": 1,
+			"tail": "普通应用日志保留30天，过期后自动删除。"
+		}
+	],
+	"queries": [
+		{
+			"query": "星河项目最终验收是哪天？",
+			"expectedId": "xinghe-plan",
+			"evidence": "2026年10月18日"
+		},
+		{
+			"query": "星河项目什么时候正式交付验收？",
+			"expectedId": "xinghe-plan",
+			"evidence": "2026年10月18日"
+		},
+		{
+			"query": "星河项目中期评审安排在什么时候？",
+			"expectedId": "xinghe-review",
+			"evidence": "2026年10月8日"
+		},
+		{
+			"query": "北辰项目最终验收是哪天？",
+			"expectedId": "beichen-plan",
+			"evidence": "2026年11月6日"
+		},
+		{
+			"query": "交通费超过多少元要部门负责人审批？",
+			"expectedId": "transport",
+			"evidence": "超过800元"
+		},
+		{ "query": "工作餐每人每次能报销多少钱？", "expectedId": "meal", "evidence": "上限为50元" },
+		{
+			"query": "去北京出差，酒店每晚的住宿上限是多少？",
+			"expectedId": "hotel",
+			"evidence": "不得超过650元"
+		},
+		{
+			"query": "临时紧急出差能先买票后补审批吗？",
+			"expectedId": "urgent-trip",
+			"evidence": "可先订票"
+		},
+		{
+			"query": "请年假需要提前几个工作日？",
+			"expectedId": "vacation",
+			"evidence": "提前三个工作日"
+		},
+		{
+			"query": "入职第一天需要领哪些东西？",
+			"expectedId": "onboarding",
+			"evidence": "工牌和门禁卡"
+		},
+		{
+			"query": "新版本灰度发布先给多少流量？",
+			"expectedId": "rollout",
+			"evidence": "10%的流量"
+		},
+		{ "query": "数据库全量备份是几点？", "expectedId": "backup", "evidence": "凌晨两点" },
+		{
+			"query": "生产密钥能提交到代码仓库吗？",
+			"expectedId": "secrets",
+			"evidence": "不得提交到代码仓库"
+		},
+		{
+			"query": "技术面试要准备什么项目？",
+			"expectedId": "interview",
+			"evidence": "可以现场演示的项目"
+		},
+		{ "query": "周三的运动计划是什么？", "expectedId": "exercise", "evidence": "三十分钟慢跑" },
+		{
+			"query": "每天最多选几个关键任务？",
+			"expectedId": "daily-plan",
+			"evidence": "最多选择三个关键任务"
+		},
+		{
+			"query": "用户研究需要收集多少有效问卷？",
+			"expectedId": "research",
+			"evidence": "至少收集120份"
+		},
+		{
+			"query": "这次版本什么时候冻结需求？",
+			"expectedId": "release",
+			"evidence": "2026年10月12日下午六点"
+		},
+		{ "query": "应用日志保留多久？", "expectedId": "retention", "evidence": "保留30天" },
+		{ "query": "星河项目验收负责人是谁？", "expectedId": "xinghe-plan", "evidence": "林工" },
+		{ "query": "公司 Wi-Fi 密码是什么？", "expectedId": null, "evidence": null },
+		{ "query": "今年绩效奖金比例是多少？", "expectedId": null, "evidence": null }
+	]
+}

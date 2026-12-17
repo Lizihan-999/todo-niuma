@@ -14,3 +14,11 @@ import os from 'node:os';
 import path from 'node:path';
 
 process.env.TODO_DB_PATH = path.join(os.tmpdir(), `todo-backend-test-${process.pid}.json`);
+process.env.REPO_MODE = 'json';
+process.env.NODE_ENV = 'test';
+process.env.JWT_SECRET = 'offline-test-secret-at-least-16-chars';
+for (const name of ['DATABASE_URL', 'DATABASE_URL_UNPOOLED', 'POSTGRES_URL_NON_POOLING']) {
+	process.env[name] = '';
+}
+for (const name of ['VERCEL', 'WX_APPID', 'WX_SECRET', 'DASHSCOPE_API_KEY'])
+	delete process.env[name];

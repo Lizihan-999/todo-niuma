@@ -1,0 +1,41 @@
+{
+	"version": "2026-09-25-holdout-a",
+	"queries": [
+		{
+			"query": "林工负责哪个项目的验收？",
+			"expectedId": "xinghe-plan",
+			"evidence": "验收负责人是林工"
+		},
+		{
+			"query": "交通票据金额900元该找谁加签？",
+			"expectedId": "transport",
+			"evidence": "部门负责人额外审批"
+		},
+		{
+			"query": "出差住上海酒店一晚最多几元？",
+			"expectedId": "hotel",
+			"evidence": "不得超过650元"
+		},
+		{ "query": "加班吃饭可以报销多少？", "expectedId": "meal", "evidence": "上限为50元" },
+		{
+			"query": "紧急出差回程后多久补手续？",
+			"expectedId": "urgent-trip",
+			"evidence": "返回后两个工作日内"
+		},
+		{
+			"query": "上线先观察多长时间再放量？",
+			"expectedId": "rollout",
+			"evidence": "观察三十分钟"
+		},
+		{ "query": "日志多久会自动清除？", "expectedId": "retention", "evidence": "保留30天" },
+		{ "query": "问卷量目标是多少？", "expectedId": "research", "evidence": "至少收集120份" },
+		{
+			"query": "代码库里能放生产凭据吗？",
+			"expectedId": "secrets",
+			"evidence": "生产密钥不得提交到代码仓库"
+		},
+		{ "query": "周五安排什么运动？", "expectedId": "exercise", "evidence": "周五安排力量训练" },
+		{ "query": "员工停车费报销标准是多少？", "expectedId": null, "evidence": null },
+		{ "query": "客户服务电话号码是什么？", "expectedId": null, "evidence": null }
+	]
+}

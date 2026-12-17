@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { neon } from '@neondatabase/serverless';
+import { closeNeonTcpPools, installNeonTcpBridge } from '../src/db/neon-tcp-bridge.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -13,6 +14,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // .env（本项目 .env 指向全环境共用的生产 Neon），生产写入门禁就被长期静默旁路，
 // 违背「每次显式授权」。故下方加载循环遇到这些键一律 skip（不修改 backend/.env 本身）。
 const RUNTIME_ONLY_KEYS = new Set(['MIGRATE_ALLOW_PROD', 'MIGRATE_DRY_RUN']);
+const DB_URL_KEYS = new Set(['POSTGRES_URL_NON_POOLING', 'DATABASE_URL_UNPOOLED', 'DATABASE_URL']);
+const hasCliDbUrl = [...DB_URL_KEYS].some((k) => Boolean(process.env[k]));
 const envPath = path.join(__dirname, '..', '.env');
 if (fs.existsSync(envPath)) {
 	for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
@@ -20,6 +23,8 @@ if (fs.existsSync(envPath)) {
 		if (!match) continue;
 		// M1：运行时专属开关（门禁 / dry-run）绝不从 .env 注入，防门禁被静默旁路
 		if (RUNTIME_ONLY_KEYS.has(match[1])) continue;
+		// 若命令行已显式传入任何数据库连接串，禁止 .env 回填更高优先级的连接串以免误击生产库
+		if (hasCliDbUrl && DB_URL_KEYS.has(match[1])) continue;
 		let value = match[2];
 		if (
 			(value.startsWith('"') && value.endsWith('"')) ||
@@ -43,7 +48,7 @@ if (fs.existsSync(envPath)) {
 const schemaPath = path.join(__dirname, '..', 'schema.sql');
 const ddl = fs.readFileSync(schemaPath, 'utf8');
 
-// 期望结构（单一声明）：8 张表、7 个索引（含目标表）、向量列维度不变量。
+// 期望结构（单一声明）：17 张表、14 个索引（含目标表）、向量列维度不变量。
 const EXPECTED_TABLES = [
 	'users',
 	'tags',
@@ -53,6 +58,15 @@ const EXPECTED_TABLES = [
 	'chat_sessions',
 	'chat_messages',
 	'user_memories',
+	'plan_runs',
+	'plan_task_effects',
+	'plan_step_events',
+	'chat_turns',
+	'chat_tool_effects',
+	'chat_step_events',
+	'ai_usage_ledger',
+	'user_feedback',
+	'task_execution_logs',
 ] as const;
 const EXPECTED_INDEXES: Readonly<Record<string, string>> = {
 	idx_tasks_user: 'tasks',
@@ -62,6 +76,13 @@ const EXPECTED_INDEXES: Readonly<Record<string, string>> = {
 	idx_chat_sessions_user: 'chat_sessions',
 	idx_chat_messages_session: 'chat_messages',
 	idx_user_memories_user: 'user_memories',
+	idx_plan_runs_user_session: 'plan_runs',
+	idx_plan_step_events_run: 'plan_step_events',
+	idx_chat_turns_session: 'chat_turns',
+	idx_chat_step_events_run: 'chat_step_events',
+	idx_ai_usage_user_day: 'ai_usage_ledger',
+	idx_user_feedback_user: 'user_feedback',
+	idx_task_exec_logs_user_day: 'task_execution_logs',
 };
 const EXPECTED_EMBEDDING_DIM = 1024;
 // embedding 必须为 vector(1024) 的关键表（与 embed dimensions / repo 落库字面量一致）
@@ -126,7 +147,10 @@ async function guardSchema(rawSqlText: string): Promise<void> {
 	const expectedTables: readonly string[] = EXPECTED_TABLES;
 
 	// (a) 数量（保留旧守卫语义）
-	if (tables.length !== EXPECTED_TABLES.length || indexes.length !== Object.keys(EXPECTED_INDEXES).length) {
+	if (
+		tables.length !== EXPECTED_TABLES.length ||
+		indexes.length !== Object.keys(EXPECTED_INDEXES).length
+	) {
 		problems.push(
 			`数量不符：期望 ${EXPECTED_TABLES.length} 表 + ${Object.keys(EXPECTED_INDEXES).length} 索引，实际 ${tables.length} 表 + ${indexes.length} 索引`,
 		);
@@ -148,13 +172,17 @@ async function guardSchema(rawSqlText: string): Promise<void> {
 	for (const tbl of EXPECTED_EMBEDDING_TABLES) {
 		const body = tableBody(sqlText, tbl);
 		if (!body) {
-			problems.push(`无法解析表 ${tbl} 的定义体（缺少 "CREATE TABLE IF NOT EXISTS ${tbl} (" 或换行+");" 结束标记）`);
+			problems.push(
+				`无法解析表 ${tbl} 的定义体（缺少 "CREATE TABLE IF NOT EXISTS ${tbl} (" 或换行+");" 结束标记）`,
+			);
 			continue;
 		}
 		const m = body.match(/embedding\s+(vector\s*\(\s*\d+\s*\))/i);
 		if (!m) problems.push(`${tbl}.embedding 列缺失或未声明 vector 类型`);
 		else if (m[1].replace(/\s+/g, '').toLowerCase() !== `vector(${EXPECTED_EMBEDDING_DIM})`)
-			problems.push(`${tbl}.embedding 类型漂移：期望 vector(${EXPECTED_EMBEDDING_DIM})，实际 ${m[1]}`);
+			problems.push(
+				`${tbl}.embedding 类型漂移：期望 vector(${EXPECTED_EMBEDDING_DIM})，实际 ${m[1]}`,
+			);
 	}
 	// (e) F1：曾经只存在于脚本、schema.sql 缺失的加性 DDL 现须由 schema.sql 权威声明
 	if (!/CREATE EXTENSION IF NOT EXISTS\s+vector/i.test(sqlText))
@@ -172,7 +200,7 @@ async function guardSchema(rawSqlText: string): Promise<void> {
 		await flushAndExit(1);
 	}
 	console.log(
-		'[init-schema] 内容级防漂移守卫通过（8 表 / 7 索引 + 目标表 / embedding=vector(1024) / vector 扩展 / users.last_care_at 均与期望一致）',
+		`[init-schema] 内容级防漂移守卫通过（${EXPECTED_TABLES.length} 表 / ${Object.keys(EXPECTED_INDEXES).length} 索引 + embedding=vector(1024) / vector 扩展 / users.last_care_at 均与期望一致）`,
 	);
 }
 
@@ -204,12 +232,22 @@ if (dryRun) {
 			'占位本地用户 · 幂等 upsert',
 			"INSERT INTO users (id, username, password_hash) VALUES ('00000000-0000-0000-0000-000000000001', '__local__', '__no_auth__') ON CONFLICT (id) DO NOTHING;",
 		],
+		[
+			'chat_messages 模型用量明细',
+			'ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS usage_details JSONB;',
+		],
 		['users 存量表补列', 'ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT;'],
 		['users 存量表补列', 'ALTER TABLE users ADD COLUMN IF NOT EXISTS motto TEXT;'],
 		['users 存量表补列', 'ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar TEXT;'],
 		['users 存量表补列', 'ALTER TABLE users ADD COLUMN IF NOT EXISTS dashscope_key_enc TEXT;'],
-		['users 存量表补列', 'ALTER TABLE users ADD COLUMN IF NOT EXISTS last_care_at TIMESTAMPTZ;'],
-		['users 存量表补列', 'ALTER TABLE users ADD COLUMN IF NOT EXISTS wx_openid VARCHAR(64) UNIQUE;'],
+		[
+			'users 存量表补列',
+			'ALTER TABLE users ADD COLUMN IF NOT EXISTS last_care_at TIMESTAMPTZ;',
+		],
+		[
+			'users 存量表补列',
+			'ALTER TABLE users ADD COLUMN IF NOT EXISTS wx_openid VARCHAR(64) UNIQUE;',
+		],
 		[
 			'chat_messages 存量表补列',
 			'ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS seq BIGINT GENERATED ALWAYS AS IDENTITY;',
@@ -217,6 +255,30 @@ if (dryRun) {
 		[
 			'tasks 存量表补列',
 			"ALTER TABLE tasks ADD COLUMN IF NOT EXISTS recurrence TEXT NOT NULL DEFAULT 'once' CHECK (recurrence IN ('once','daily'));",
+		],
+		[
+			'user_memories 记忆治理补列',
+			"ALTER TABLE user_memories ADD COLUMN IF NOT EXISTS priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('hard','normal','low'));",
+		],
+		[
+			'user_memories 记忆治理补列',
+			"ALTER TABLE user_memories ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','superseded','expired'));",
+		],
+		[
+			'user_memories 记忆治理补列',
+			'ALTER TABLE user_memories ADD COLUMN IF NOT EXISTS topic_key TEXT;',
+		],
+		[
+			'user_memories 记忆治理补列',
+			'ALTER TABLE user_memories ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ;',
+		],
+		[
+			'user_memories 记忆治理补列',
+			'ALTER TABLE user_memories ADD COLUMN IF NOT EXISTS supersedes_id UUID;',
+		],
+		[
+			'user_memories 记忆治理补列',
+			"ALTER TABLE user_memories ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'agent' CHECK (source IN ('user_explicit','agent','blocker_feedback','plan_edit'));",
 		],
 	];
 	for (const [label, text] of EXTRA_STEPS) step(label, text);
@@ -270,7 +332,8 @@ console.log(
 	`[init-schema] 已授权写入（MIGRATE_ALLOW_PROD=1）。目标库（非密钥）：host=${target.host} db=${target.db}`,
 );
 
-// 门禁通过后才创建 neon 客户端并连接；此前的守卫 / dry-run / 门禁均零 DB 交互。
+// 门禁通过后才初始化兼容 Neon HTTP / 标准 TCP PG 的连接；此前的守卫 / dry-run / 门禁均零 DB 交互。
+installNeonTcpBridge();
 const sql = neon(url);
 
 /**
@@ -339,7 +402,7 @@ console.log(`[init-schema] 本地占位用户就绪：${LOCAL_USER_ID}`);
 // AI 升级一期预留：pgvector 扩展（二期 embed/相似检索用），幂等。
 // 同样走 tagged template（sql.unsafe() 在本环境静默不落库）。
 // F1：该语句现已由 schema.sql 权威声明（CREATE EXTENSION IF NOT EXISTS vector）并被内容级守卫校验；
-// CREATE EXTENSION 既非表也非索引，不影响 8 表 / 7 索引 的数量与集合比对。
+// CREATE EXTENSION 既非表也非索引，不影响表 / 索引的数量与集合比对。
 await sql`CREATE EXTENSION IF NOT EXISTS vector`;
 const ext = (await sql`SELECT extname FROM pg_extension WHERE extname = 'vector'`) as Array<{
 	extname: string;
@@ -441,7 +504,7 @@ console.log('[init-schema] (extra) CREATE INDEX idx_chat_sessions_user ... OK');
 await sql`CREATE TABLE IF NOT EXISTS chat_messages (
   id UUID PRIMARY KEY, session_id UUID NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
   role TEXT NOT NULL CHECK (role IN ('user','assistant','tool')),
-  content TEXT NOT NULL, tool_calls JSONB,
+  content TEXT NOT NULL, tool_calls JSONB, usage_details JSONB,
   tokens_in INT, tokens_out INT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 )`;
@@ -453,6 +516,7 @@ console.log('[init-schema] (extra) CREATE INDEX idx_chat_messages_session ... OK
 // 四期收尾修复轮 C2（纯加性迁移，不动任何索引）：chat_messages 加 seq BIGINT GENERATED ALWAYS AS IDENTITY，
 // 消息顺序改由 (created_at DESC, seq DESC) 决定，消除同批 created_at 相同行的随机序。
 // 独立 tagged template（严禁 sql.unsafe()，该环境静默不落库）；对存量表幂等补列，GENERATED ALWAYS 列绝不出现在 INSERT。
+await sql`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS usage_details JSONB`;
 await sql`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS seq BIGINT GENERATED ALWAYS AS IDENTITY`;
 console.log('[init-schema] (extra) ALTER TABLE chat_messages ADD COLUMN seq ... OK');
 
@@ -461,6 +525,12 @@ await sql`CREATE TABLE IF NOT EXISTS user_memories (
   kind TEXT NOT NULL CHECK (kind IN ('fact','preference','observation','recap')),
   content TEXT NOT NULL, content_hash TEXT NOT NULL,
   embedding vector(1024), confidence REAL,
+  priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('hard','normal','low')),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','superseded','expired')),
+  topic_key TEXT,
+  expires_at TIMESTAMPTZ,
+  supersedes_id UUID,
+  source TEXT NOT NULL DEFAULT 'agent' CHECK (source IN ('user_explicit','agent','blocker_feedback','plan_edit')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (user_id, content_hash)
 )`;
@@ -468,6 +538,14 @@ console.log('[init-schema] (extra) CREATE TABLE user_memories ... OK');
 
 await sql`CREATE INDEX IF NOT EXISTS idx_user_memories_user ON user_memories(user_id)`;
 console.log('[init-schema] (extra) CREATE INDEX idx_user_memories_user ... OK');
+
+await sql`ALTER TABLE user_memories ADD COLUMN IF NOT EXISTS priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('hard','normal','low'))`;
+await sql`ALTER TABLE user_memories ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','superseded','expired'))`;
+await sql`ALTER TABLE user_memories ADD COLUMN IF NOT EXISTS topic_key TEXT`;
+await sql`ALTER TABLE user_memories ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ`;
+await sql`ALTER TABLE user_memories ADD COLUMN IF NOT EXISTS supersedes_id UUID`;
+await sql`ALTER TABLE user_memories ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'agent' CHECK (source IN ('user_explicit','agent','blocker_feedback','plan_edit'))`;
+console.log('[init-schema] (extra) ALTER TABLE user_memories governance columns ... OK');
 
 // users 表补列：最近被关怀时间（存量表幂等补列，与二期补列段同款做法）。
 await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS last_care_at TIMESTAMPTZ`;
@@ -495,7 +573,118 @@ console.log('[init-schema] (extra) CREATE TABLE task_completions ... OK');
 await sql`CREATE INDEX IF NOT EXISTS idx_task_completions_user_day ON task_completions(user_id, day DESC, task_id)`;
 console.log('[init-schema] (extra) CREATE INDEX idx_task_completions_user_day ... OK');
 
-// 五期自检：8 表 / 新表关键列 / 7 索引 / 记忆向量维度 / users.last_care_at / tasks.recurrence 必须真实存在，任一失败 exit(1)
+await sql`CREATE TABLE IF NOT EXISTS plan_runs (
+  id UUID PRIMARY KEY,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  session_id UUID REFERENCES chat_sessions(id) ON DELETE SET NULL,
+  request_hash TEXT NOT NULL, goal TEXT NOT NULL, model TEXT NOT NULL,
+  week_start TEXT,
+  kind TEXT NOT NULL DEFAULT 'weekly_legacy' CHECK (kind IN ('goal','weekly_legacy')),
+  target_date TEXT,
+  draft_version INT NOT NULL DEFAULT 1,
+  status TEXT NOT NULL CHECK (status IN ('generating','awaiting_approval','executing','failed','completed','rejected')),
+  draft JSONB, approved JSONB,
+  lease_token UUID, lease_expires_at TIMESTAMPTZ,
+  error_code TEXT, error_message TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+)`;
+await sql`ALTER TABLE plan_runs ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'weekly_legacy' CHECK (kind IN ('goal','weekly_legacy'))`;
+await sql`ALTER TABLE plan_runs ADD COLUMN IF NOT EXISTS target_date TEXT`;
+await sql`ALTER TABLE plan_runs ADD COLUMN IF NOT EXISTS draft_version INT NOT NULL DEFAULT 1`;
+await sql`ALTER TABLE plan_runs ALTER COLUMN week_start DROP NOT NULL`;
+await sql`CREATE INDEX IF NOT EXISTS idx_plan_runs_user_session ON plan_runs(user_id, session_id, created_at DESC)`;
+await sql`CREATE TABLE IF NOT EXISTS plan_task_effects (
+  run_id UUID NOT NULL REFERENCES plan_runs(id) ON DELETE CASCADE,
+  item_id UUID NOT NULL,
+  task_id UUID NOT NULL UNIQUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (run_id, item_id)
+)`;
+await sql`CREATE TABLE IF NOT EXISTS plan_step_events (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  run_id UUID NOT NULL REFERENCES plan_runs(id) ON DELETE CASCADE,
+  step TEXT NOT NULL, status TEXT NOT NULL,
+  duration_ms INT NOT NULL DEFAULT 0, model TEXT,
+  tokens_in INT, tokens_out INT, error_code TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+)`;
+await sql`CREATE INDEX IF NOT EXISTS idx_plan_step_events_run ON plan_step_events(run_id, created_at)`;
+console.log('[init-schema] (extra) weekly plan tables ... OK');
+
+await sql`CREATE TABLE IF NOT EXISTS chat_turns (
+  id UUID PRIMARY KEY,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  client_turn_id UUID,
+  session_id UUID REFERENCES chat_sessions(id) ON DELETE SET NULL,
+  request_hash TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('running','failed','completed','outcome_unknown')),
+  lease_token UUID,
+  lease_expires_at TIMESTAMPTZ,
+  result JSONB,
+  error_code TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (user_id, client_turn_id)
+)`;
+await sql`CREATE INDEX IF NOT EXISTS idx_chat_turns_session ON chat_turns(user_id, session_id, created_at DESC)`;
+await sql`CREATE TABLE IF NOT EXISTS chat_tool_effects (
+  run_id UUID NOT NULL REFERENCES chat_turns(id) ON DELETE CASCADE,
+  tool_call_id TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  resource_id UUID NOT NULL,
+  result JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (run_id, tool_call_id)
+)`;
+await sql`CREATE TABLE IF NOT EXISTS chat_step_events (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  run_id UUID NOT NULL REFERENCES chat_turns(id) ON DELETE CASCADE,
+  step TEXT NOT NULL, status TEXT NOT NULL,
+  duration_ms INT NOT NULL DEFAULT 0, model TEXT,
+  tokens_in INT, tokens_out INT, error_code TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+)`;
+await sql`CREATE INDEX IF NOT EXISTS idx_chat_step_events_run ON chat_step_events(run_id, created_at)`;
+console.log('[init-schema] (extra) chat harness tables ... OK');
+
+await sql`CREATE TABLE IF NOT EXISTS ai_usage_ledger (
+  id UUID PRIMARY KEY,
+  user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  feature TEXT NOT NULL,
+  model TEXT NOT NULL,
+  used_shared_key BOOLEAN NOT NULL DEFAULT false,
+  tokens_in INT NOT NULL DEFAULT 0,
+  tokens_out INT NOT NULL DEFAULT 0,
+  cost_micros BIGINT NOT NULL DEFAULT 0,
+  latency_ms INT NOT NULL DEFAULT 0,
+  status TEXT NOT NULL CHECK (status IN ('ok','failed','degraded')),
+  error_code TEXT,
+  request_id TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+)`;
+await sql`CREATE INDEX IF NOT EXISTS idx_ai_usage_user_day ON ai_usage_ledger(user_id, created_at DESC)`;
+await sql`CREATE TABLE IF NOT EXISTS user_feedback (
+  id UUID PRIMARY KEY,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  category TEXT NOT NULL CHECK (category IN ('bug','ai_quality','feature','privacy','other')),
+  content TEXT NOT NULL,
+  context_json JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+)`;
+await sql`CREATE INDEX IF NOT EXISTS idx_user_feedback_user ON user_feedback(user_id, created_at DESC)`;
+await sql`CREATE TABLE IF NOT EXISTS task_execution_logs (
+  id UUID PRIMARY KEY,
+  task_id UUID NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  reason_code TEXT NOT NULL CHECK (reason_code IN ('too_big','blocked','time_conflict','low_energy','unclear','other')),
+  note TEXT,
+  day TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+)`;
+await sql`CREATE INDEX IF NOT EXISTS idx_task_exec_logs_user_day ON task_execution_logs(user_id, day DESC)`;
+console.log('[init-schema] (extra) production readiness tables ... OK');
+
+// 自检：旧表与可恢复计划业务表都必须真实存在，任一失败 exit(1)
 const p4Tables = (await sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public'`) as Array<{
 	tablename: string;
 }>;
@@ -509,9 +698,20 @@ for (const required of [
 	'chat_messages',
 	'user_memories',
 	'task_completions',
+	'plan_runs',
+	'plan_task_effects',
+	'plan_step_events',
+	'chat_turns',
+	'chat_tool_effects',
+	'chat_step_events',
+	'ai_usage_ledger',
+	'user_feedback',
+	'task_execution_logs',
 ]) {
 	if (!p4Names.has(required)) {
-		console.error(`[init-schema] 自检失败：表 ${required} 不存在（期望 8 表）`);
+		console.error(
+			`[init-schema] 自检失败：表 ${required} 不存在（期望 ${EXPECTED_TABLES.length} 表）`,
+		);
 		process.exit(1);
 	}
 }
@@ -522,6 +722,8 @@ const p4Idx = (await sql`
 		'idx_tasks_user', 'idx_tags_user', 'idx_kb_user',
 		'idx_chat_sessions_user', 'idx_chat_messages_session', 'idx_user_memories_user',
 		'idx_task_completions_user_day'
+		, 'idx_plan_runs_user_session', 'idx_plan_step_events_run', 'idx_chat_turns_session', 'idx_chat_step_events_run',
+		'idx_ai_usage_user_day', 'idx_user_feedback_user', 'idx_task_exec_logs_user_day'
 	)`) as Array<{ indexname: string }>;
 const p4IdxNames = new Set(p4Idx.map((i) => i.indexname));
 for (const required of [
@@ -532,9 +734,18 @@ for (const required of [
 	'idx_chat_messages_session',
 	'idx_user_memories_user',
 	'idx_task_completions_user_day',
+	'idx_plan_runs_user_session',
+	'idx_plan_step_events_run',
+	'idx_chat_turns_session',
+	'idx_chat_step_events_run',
+	'idx_ai_usage_user_day',
+	'idx_user_feedback_user',
+	'idx_task_exec_logs_user_day',
 ]) {
 	if (!p4IdxNames.has(required)) {
-		console.error(`[init-schema] 自检失败：索引 ${required} 不存在（期望 7 索引）`);
+		console.error(
+			`[init-schema] 自检失败：索引 ${required} 不存在（期望 ${Object.keys(EXPECTED_INDEXES).length} 索引）`,
+		);
 		process.exit(1);
 	}
 }
@@ -542,11 +753,15 @@ const p4Cols = (await sql`
 	SELECT table_name, column_name FROM information_schema.columns
 	WHERE table_schema = 'public' AND (
 		(table_name = 'chat_sessions' AND column_name IN ('id','user_id','title','summary','msg_count','last_active_at'))
-		OR (table_name = 'chat_messages' AND column_name IN ('id','session_id','role','content','tool_calls','tokens_in','tokens_out','created_at','seq'))
-		OR (table_name = 'user_memories' AND column_name IN ('id','user_id','kind','content','content_hash','embedding','confidence','created_at'))
+		OR (table_name = 'chat_messages' AND column_name IN ('id','session_id','role','content','tool_calls','tokens_in','tokens_out','created_at','seq','usage_details'))
+		OR (table_name = 'user_memories' AND column_name IN ('id','user_id','kind','content','content_hash','embedding','confidence','priority','status','topic_key','expires_at','supersedes_id','source','created_at'))
 		OR (table_name = 'users' AND column_name IN ('last_care_at', 'wx_openid'))
 		OR (table_name = 'tasks' AND column_name = 'recurrence')
 		OR (table_name = 'task_completions' AND column_name IN ('task_id','user_id','day','created_at'))
+		OR (table_name = 'plan_runs' AND column_name IN ('kind','target_date','draft_version','week_start'))
+		OR (table_name = 'chat_turns' AND column_name IN ('id','user_id','client_turn_id','session_id','request_hash','status','lease_token','lease_expires_at','result','error_code'))
+		OR (table_name = 'chat_tool_effects' AND column_name IN ('run_id','tool_call_id','tool_name','resource_id','result'))
+		OR (table_name = 'chat_step_events' AND column_name IN ('id','run_id','step','status','duration_ms','model','tokens_in','tokens_out','error_code'))
 	)`) as Array<{ table_name: string; column_name: string }>;
 const p4ColKeys = new Set(p4Cols.map((c) => `${c.table_name}.${c.column_name}`));
 for (const required of [
@@ -565,6 +780,7 @@ for (const required of [
 	'chat_messages.tokens_out',
 	'chat_messages.created_at',
 	'chat_messages.seq',
+	'chat_messages.usage_details',
 	'user_memories.id',
 	'user_memories.user_id',
 	'user_memories.kind',
@@ -572,6 +788,12 @@ for (const required of [
 	'user_memories.content_hash',
 	'user_memories.embedding',
 	'user_memories.confidence',
+	'user_memories.priority',
+	'user_memories.status',
+	'user_memories.topic_key',
+	'user_memories.expires_at',
+	'user_memories.supersedes_id',
+	'user_memories.source',
 	'user_memories.created_at',
 	'users.last_care_at',
 	'users.wx_openid',
@@ -580,6 +802,34 @@ for (const required of [
 	'task_completions.task_id',
 	'task_completions.user_id',
 	'task_completions.day',
+	'plan_runs.kind',
+	'plan_runs.target_date',
+	'plan_runs.draft_version',
+	'plan_runs.week_start',
+	'chat_turns.id',
+	'chat_turns.user_id',
+	'chat_turns.client_turn_id',
+	'chat_turns.session_id',
+	'chat_turns.request_hash',
+	'chat_turns.status',
+	'chat_turns.lease_token',
+	'chat_turns.lease_expires_at',
+	'chat_turns.result',
+	'chat_turns.error_code',
+	'chat_tool_effects.run_id',
+	'chat_tool_effects.tool_call_id',
+	'chat_tool_effects.tool_name',
+	'chat_tool_effects.resource_id',
+	'chat_tool_effects.result',
+	'chat_step_events.id',
+	'chat_step_events.run_id',
+	'chat_step_events.step',
+	'chat_step_events.status',
+	'chat_step_events.duration_ms',
+	'chat_step_events.model',
+	'chat_step_events.tokens_in',
+	'chat_step_events.tokens_out',
+	'chat_step_events.error_code',
 	'task_completions.created_at',
 ]) {
 	if (!p4ColKeys.has(required)) {
@@ -601,7 +851,8 @@ if (memEmbTypes.length === 0 || memEmbTypes[0].embedding_type !== 'vector(1024)'
 	process.exit(1);
 }
 console.log(
-	'[init-schema] (extra) 五期自检（8 表 / 关键列 / 7 索引 / vector(1024) / last_care_at / recurrence）... OK',
+	`[init-schema] 自检（${EXPECTED_TABLES.length} 表 / 关键列 / ${Object.keys(EXPECTED_INDEXES).length} 索引 / vector(1024) / last_care_at / recurrence）... OK`,
 );
 
 console.log('[init-schema] 完成');
+await closeNeonTcpPools();

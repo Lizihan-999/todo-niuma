@@ -110,6 +110,8 @@ export function tag(partial: Partial<Tag> & { id: string; name: string }): Tag {
 	return { createdAt: hoursAgoIso(24), ...partial } as Tag;
 }
 
-export function kbItem(partial: Partial<KbItem> & { id: string; content: string; source: KbItem['source'] }): KbItem {
+export function kbItem(
+	partial: Partial<KbItem> & { id: string; content: string; source: KbItem['source'] },
+): KbItem {
 	return { createdAt: hoursAgoIso(2), ...partial } as KbItem;
 }

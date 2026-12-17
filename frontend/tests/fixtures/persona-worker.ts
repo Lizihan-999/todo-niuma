@@ -1,4 +1,10 @@
-import type { AiParseResult, CarePayload, ChatMessage, ChatSession, SessionUsage } from '../../src/api/client.js';
+import type {
+	AiParseResult,
+	CarePayload,
+	ChatMessage,
+	ChatSession,
+	SessionUsage,
+} from '../../src/api/client.js';
 import type { KbItem, Tag, Task } from '@todo/shared';
 import { dailyTask, daysFromNow, hoursAgoIso, kbItem, onceTask, tag } from './helpers.js';
 
@@ -38,15 +44,31 @@ export const WORKER_TASKS: Task[] = [
 		tagIds: ['tag-okr'],
 		createdAt: hoursAgoIso(9),
 	}),
-	onceTask({ id: 'task-b', title: '项目B 需求梳理', tagIds: ['tag-proj-b'], createdAt: hoursAgoIso(2) }), // 无 dueDate：dueDate 排序恒末尾
+	onceTask({
+		id: 'task-b',
+		title: '项目B 需求梳理',
+		tagIds: ['tag-proj-b'],
+		createdAt: hoursAgoIso(2),
+	}), // 无 dueDate：dueDate 排序恒末尾
 	// 「工作日每日站会」只能建成 daily —— 缺口：周末也会出现在列表里（recurrence 仅 once|daily）
-	dailyTask({ id: 'task-standup', title: '每日站会 9:30', tagIds: ['tag-proj-a'], doneToday: true, streak: 22 }),
+	dailyTask({
+		id: 'task-standup',
+		title: '每日站会 9:30',
+		tagIds: ['tag-proj-a'],
+		doneToday: true,
+		streak: 22,
+	}),
 ];
 
 /** AI 军师拆解会议纪要（parse-text 契约形状） */
 export const WORKER_AI_PARSE: AiParseResult = {
 	items: [
-		{ title: '整理客户反馈清单', description: '来自会议纪要第 2 条', priority: 'high', dueDate: daysFromNow(1) },
+		{
+			title: '整理客户反馈清单',
+			description: '来自会议纪要第 2 条',
+			priority: 'high',
+			dueDate: daysFromNow(1),
+		},
 		{ title: '预约会议室复盘', priority: 'low' },
 	],
 	reply: '纪要里藏了两个可执行项，第一条建议今天内派掉。',
@@ -54,7 +76,13 @@ export const WORKER_AI_PARSE: AiParseResult = {
 };
 
 export const WORKER_SESSIONS: ChatSession[] = [
-	{ id: 'sess-w-1', title: '排优先级', summary: '按截止日+影响面重排本周任务', msgCount: 3, lastActiveAt: hoursAgoIso(2) },
+	{
+		id: 'sess-w-1',
+		title: '排优先级',
+		summary: '按截止日+影响面重排本周任务',
+		msgCount: 3,
+		lastActiveAt: hoursAgoIso(2),
+	},
 ];
 
 /** 后端 GET /api/chat/sessions 若回 snake_case（last_active_at），listSessions 应防御性归一 */
@@ -63,7 +91,16 @@ export const WORKER_SESSIONS_SNAKE = [
 ];
 
 export const WORKER_MESSAGES: ChatMessage[] = [
-	{ id: 'msg-w1', sessionId: 'sess-w-1', role: 'user', content: '这周任务太多，帮我排个优先级', toolCalls: null, tokensIn: null, tokensOut: null, createdAt: hoursAgoIso(2) },
+	{
+		id: 'msg-w1',
+		sessionId: 'sess-w-1',
+		role: 'user',
+		content: '这周任务太多，帮我排个优先级',
+		toolCalls: null,
+		tokensIn: null,
+		tokensOut: null,
+		createdAt: hoursAgoIso(2),
+	},
 	{
 		id: 'msg-w2',
 		sessionId: 'sess-w-1',
@@ -75,15 +112,36 @@ export const WORKER_MESSAGES: ChatMessage[] = [
 		tokensOut: null,
 		createdAt: hoursAgoIso(2),
 	},
-	{ id: 'msg-w3', sessionId: 'sess-w-1', role: 'assistant', content: '先做 OKR 对齐（已逾期），再啃交付材料。', toolCalls: null, tokensIn: 2100, tokensOut: 480, createdAt: hoursAgoIso(2) },
+	{
+		id: 'msg-w3',
+		sessionId: 'sess-w-1',
+		role: 'assistant',
+		content: '先做 OKR 对齐（已逾期），再啃交付材料。',
+		toolCalls: null,
+		tokensIn: 2100,
+		tokensOut: 480,
+		createdAt: hoursAgoIso(2),
+	},
 ];
 
 /** 会话累计用量（chat-repo sumUsage：tokensIn/tokensOut 整数） */
 export const WORKER_USAGE: SessionUsage = { tokensIn: 2100, tokensOut: 480 };
 
 export const WORKER_KB: KbItem[] = [
-	kbItem({ id: 'kb-w1', title: 'OKR 撰写模板', content: 'O 定方向，KR 必须可度量……', source: 'note', sourceRef: 'okr-template.docx' }),
-	kbItem({ id: 'kb-w2', title: '交付评审 checklist', content: '一次通过率、回滚预案、监控告警', source: 'task', sourceRef: 'task-deliver' }),
+	kbItem({
+		id: 'kb-w1',
+		title: 'OKR 撰写模板',
+		content: 'O 定方向，KR 必须可度量……',
+		source: 'note',
+		sourceRef: 'okr-template.docx',
+	}),
+	kbItem({
+		id: 'kb-w2',
+		title: '交付评审 checklist',
+		content: '一次通过率、回滚预案、监控告警',
+		source: 'task',
+		sourceRef: 'task-deliver',
+	}),
 ];
 
 export const WORKER_CARE: CarePayload = {

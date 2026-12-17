@@ -64,10 +64,12 @@ test('isUnauthorizedError: 仅对 401 的 ApiError 为真', () => {
 /* ============ request<T>() 错误映射（经 authApi.login 触发，不吞异常） ============ */
 
 test('request: 4xx 响应体 { error, code } 映射为 ApiError（透传文案与业务码）', async () => {
-	const restore = mockFetch(async () => fakeResponse(400, { error: '邮箱或密码不对', code: 'BAD_CREDENTIALS' }));
+	const restore = mockFetch(async () =>
+		fakeResponse(400, { error: '邮箱或密码不对', code: 'BAD_CREDENTIALS' }),
+	);
 	try {
 		await assert.rejects(
-			() => authApi.login({ email: 'a@b.c', password: 'x' }),
+			() => authApi.login({ username: 'a@b.c', password: 'x' }),
 			(err: unknown) => {
 				assert.ok(err instanceof ApiError);
 				assert.equal(err.status, 400);
@@ -86,7 +88,7 @@ test('request: 错误响应体非法/缺失时回落默认文案，不含 code',
 	const restore = mockFetch(async () => fakeResponse(500, null, { jsonThrows: true }));
 	try {
 		await assert.rejects(
-			() => authApi.login({ email: 'a@b.c', password: 'x' }),
+			() => authApi.login({ username: 'a@b.c', password: 'x' }),
 			(err: unknown) => {
 				assert.ok(err instanceof ApiError);
 				assert.equal(err.status, 500);
@@ -133,7 +135,7 @@ test('authApi.me: 401 未登录吞成 null', async () => {
 });
 
 test('authApi.me: 200 返回解包后的 user', async () => {
-	const user = { id: 'u1', email: 'a@b.c' };
+	const user = { id: 'u1', username: 'alice' };
 	const restore = mockFetch(async () => fakeResponse(200, { user }));
 	try {
 		assert.deepEqual(await authApi.me(), user);

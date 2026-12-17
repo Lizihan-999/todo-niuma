@@ -13,10 +13,19 @@
 			"entry": ["scripts/*.ts"]
 		},
 		"backend": {
-			"entry": ["src/app.ts", "scripts/*.ts", "tests/*.ts"]
+			"entry": [
+				"src/app.ts",
+				"src/db/drizzle.ts",
+				"src/db/queries.ts",
+				"src/ai/provider.ts",
+				"src/middleware/content-security.ts",
+				"src/store.ts",
+				"scripts/*.ts",
+				"tests/*.ts"
+			]
 		},
 		"frontend": {
-			"entry": ["index.html", "tests/*.ts"]
+			"entry": ["index.html", "src/api/client.ts", "tests/*.ts", "tests/fixtures/*.ts"]
 		},
 
 		// uni-app 小程序端需要特殊处理：
