@@ -1,12 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { withRetry } from './db.js';
 import { escapeLike } from './sql-like.js';
+import {
+	prepareMemoryWrite,
+	type ActiveMemoryRow,
+	type MemoryPriority,
+	type MemorySource,
+	type MemoryStatus,
+} from './ai/memory-governance.js';
 
 /** 四期陪伴型 Agent 用户记忆仓储：复刻 KbRepo 模式（$N::vector 参数化、RETURNING 自检、用户隔离）。 */
 
 type Row = Record<string, unknown>;
 
-/** Postgres 唯一约束冲突错误码 */
 const UNIQUE_VIOLATION = '23505';
 
 function isUniqueViolation(err: unknown): boolean {
@@ -17,10 +23,10 @@ function isUniqueViolation(err: unknown): boolean {
 	);
 }
 
-/**
- * 向量字面量：数值全部来自自家 embedding API，落库前再逐一校验有限数值；
- * 以 '$N::vector' 参数化方式进入 tagged template（不做任何字符串拼接注入）。
- */
+function isUndefinedColumnError(err: unknown): boolean {
+	return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === '42703';
+}
+
 function vectorLiteral(vec: number[]): string {
 	if (vec.length === 0 || vec.some((n) => typeof n !== 'number' || !Number.isFinite(n))) {
 		throw new Error('memory: embedding 向量非法（空或含非有限数值）');
@@ -38,23 +44,31 @@ export interface UserMemory {
 	createdAt: string;
 }
 
-/** searchCandidates 返回的候选：附带余弦距离（0=相同、2=相反），阈值由上层管线决定 */
+export interface GovernedUserMemory extends UserMemory {
+	priority: MemoryPriority;
+	status: MemoryStatus;
+	topicKey: string | null;
+	expiresAt: string | null;
+	supersedesId: string | null;
+	source: MemorySource;
+}
+
 export interface MemoryCandidate extends UserMemory {
 	distance: number;
 }
 
-/** create 的入库输入（id 由仓储生成） */
 export interface MemoryInsertInput {
 	kind: MemoryKind;
 	content: string;
 	contentHash: string;
 	embedding: number[] | null;
 	confidence?: number;
+	source?: MemorySource;
+	nowMs?: number;
 }
 
 export interface MemoryCreateOutcome {
 	memory?: UserMemory;
-	/** true 表示 (user, content_hash) 唯一约束冲突（内容重复） */
 	duplicate: boolean;
 }
 
@@ -68,35 +82,221 @@ function toMemory(row: Row): UserMemory {
 	};
 }
 
+function toGovernedMemory(row: Row): GovernedUserMemory {
+	return {
+		...toMemory(row),
+		priority: (row.priority as MemoryPriority | undefined) ?? 'normal',
+		status: (row.status as MemoryStatus | undefined) ?? 'active',
+		topicKey: (row.topic_key as string | null | undefined) ?? null,
+		expiresAt: row.expires_at ? new Date(row.expires_at as string).toISOString() : null,
+		supersedesId: (row.supersedes_id as string | null | undefined) ?? null,
+		source: (row.source as MemorySource | undefined) ?? 'agent',
+	};
+}
+
+function toActiveRow(row: Row): ActiveMemoryRow {
+	return {
+		id: row.id as string,
+		kind: row.kind as MemoryKind,
+		content: row.content as string,
+		contentHash: row.content_hash as string,
+		priority: (row.priority as MemoryPriority | undefined) ?? 'normal',
+		status: (row.status as MemoryStatus | undefined) ?? 'active',
+		topicKey: (row.topic_key as string | null | undefined) ?? null,
+		expiresAt: row.expires_at ? new Date(row.expires_at as string).toISOString() : null,
+		source: (row.source as MemorySource | undefined) ?? 'agent',
+	};
+}
+
 export class MemoryRepo {
-	/** 列表（倒序） */
-	async list(userId: string, opts?: { limit?: number }): Promise<UserMemory[]> {
+	/** 列表（倒序；默认仅返回 active 且未过期条目，仅 exportUserData 等传 includeInactive: true） */
+	async list(
+		userId: string,
+		opts?: { limit?: number; includeInactive?: boolean },
+	): Promise<UserMemory[]> {
 		const limit = opts?.limit ?? 50;
-		const rows = (await withRetry(
-			(sql) => sql`
-			SELECT id, kind, content, confidence, created_at
-			FROM user_memories WHERE user_id = ${userId}
-			ORDER BY created_at DESC
-			LIMIT ${limit}`,
-		)) as Row[];
-		return rows.map(toMemory);
+		const includeInactive = opts?.includeInactive === true;
+		try {
+			const rows = (await withRetry((sql) =>
+				includeInactive
+					? sql`
+						SELECT id, kind, content, confidence, created_at
+						FROM user_memories WHERE user_id = ${userId}
+						ORDER BY created_at DESC
+						LIMIT ${limit}`
+					: sql`
+						SELECT id, kind, content, confidence, created_at
+						FROM user_memories
+						WHERE user_id = ${userId}
+							AND status = 'active'
+							AND (expires_at IS NULL OR expires_at > now())
+						ORDER BY created_at DESC
+						LIMIT ${limit}`,
+			)) as Row[];
+			return rows.map(toMemory);
+		} catch (err) {
+			if (!isUndefinedColumnError(err)) throw err;
+			const rows = (await withRetry(
+				(sql) => sql`
+				SELECT id, kind, content, confidence, created_at
+				FROM user_memories WHERE user_id = ${userId}
+				ORDER BY created_at DESC
+				LIMIT ${limit}`,
+			)) as Row[];
+			return rows.map(toMemory);
+		}
 	}
 
-	/** 单条写入：RETURNING 自检（写后必须能读回），唯一冲突返回 { duplicate: true } */
-	async create(userId: string, input: MemoryInsertInput): Promise<MemoryCreateOutcome> {
-		const id = randomUUID();
-		const vec = input.embedding !== null ? vectorLiteral(input.embedding) : null;
+	/** 返回含优先级/来源/失效时间等治理元数据的有效记忆（供 P2 预算装配） */
+	async listActiveGoverned(userId: string, limit = 50): Promise<GovernedUserMemory[]> {
 		try {
 			const rows = (await withRetry(
 				(sql) => sql`
-				INSERT INTO user_memories (id, user_id, kind, content, content_hash, embedding, confidence)
-				VALUES (
-					${id}, ${userId}, ${input.kind}, ${input.content}, ${input.contentHash},
-					${vec}::vector, ${input.confidence ?? null}
-				)
-				RETURNING id, kind, content, confidence, created_at`,
+				SELECT id, kind, content, confidence, priority, status, topic_key, expires_at, supersedes_id, source, created_at
+				FROM user_memories
+				WHERE user_id = ${userId}
+					AND status = 'active'
+					AND (expires_at IS NULL OR expires_at > now())
+				ORDER BY CASE WHEN priority = 'hard' THEN 0 ELSE 1 END, created_at DESC
+				LIMIT ${limit}`,
 			)) as Row[];
-			if (rows.length === 0) throw new Error('memory: 写入后自检失败（RETURNING 为空）');
+			return rows.map(toGovernedMemory);
+		} catch (err) {
+			if (!isUndefinedColumnError(err)) throw err;
+			const fallback = await this.list(userId, { limit, includeInactive: true });
+			return fallback.map((m) => ({
+				...m,
+				priority: 'normal',
+				status: 'active',
+				topicKey: null,
+				expiresAt: null,
+				supersedesId: null,
+				source: 'agent',
+			}));
+		}
+	}
+
+	/**
+	 * 统一记忆治理写入：经 prepareMemoryWrite 提取实体级 topic_key/priority/expires_at，
+	 * 再通过 withRetry() 单语句 CTE 原子替代冲突旧规则并支持已失效/已替代记录的安全重激活。
+	 */
+	async create(userId: string, input: MemoryInsertInput): Promise<MemoryCreateOutcome> {
+		const id = randomUUID();
+		const vec = input.embedding !== null ? vectorLiteral(input.embedding) : null;
+
+		let activeRows: ActiveMemoryRow[] = [];
+		let legacySchema = false;
+		try {
+			const rawActive = (await withRetry(
+				(sql) => sql`
+				SELECT id, kind, content, content_hash, priority, status, topic_key, expires_at, source
+				FROM user_memories
+				WHERE user_id = ${userId}
+					AND status = 'active'
+					AND (expires_at IS NULL OR expires_at > now())`,
+			)) as Row[];
+			activeRows = rawActive.map(toActiveRow);
+		} catch (err) {
+			if (!isUndefinedColumnError(err)) throw err;
+			legacySchema = true;
+		}
+
+		if (legacySchema) {
+			try {
+				const rows = (await withRetry(
+					(sql) => sql`
+					INSERT INTO user_memories (id, user_id, kind, content, content_hash, embedding, confidence)
+					VALUES (
+						${id}, ${userId}, ${input.kind}, ${input.content}, ${input.contentHash},
+						${vec}::vector, ${input.confidence ?? null}
+					)
+					RETURNING id, kind, content, confidence, created_at`,
+				)) as Row[];
+				if (rows.length === 0) return { duplicate: true };
+				return { memory: toMemory(rows[0]), duplicate: false };
+			} catch (err) {
+				if (isUniqueViolation(err)) return { duplicate: true };
+				throw err;
+			}
+		}
+
+		const prepared = prepareMemoryWrite(
+			{
+				kind: input.kind,
+				content: input.content,
+				contentHash: input.contentHash,
+				source: input.source,
+				nowMs: input.nowMs,
+			},
+			activeRows,
+		);
+
+		try {
+			const rows = (await withRetry((sql) => {
+				if (prepared.supersedesIds.length > 0) {
+					return sql`
+						WITH upserted AS (
+							INSERT INTO user_memories (
+								id, user_id, kind, content, content_hash, embedding, confidence,
+								priority, status, topic_key, expires_at, supersedes_id, source
+							)
+							VALUES (
+								${id}, ${userId}, ${prepared.kind}, ${prepared.content}, ${prepared.contentHash},
+								${vec}::vector, ${input.confidence ?? null},
+								${prepared.priority}, 'active', ${prepared.topicKey},
+								${prepared.expiresAt}::timestamptz, ${prepared.supersedesId}::uuid, ${prepared.source}
+							)
+							ON CONFLICT (user_id, content_hash) DO UPDATE
+								SET status = 'active',
+									kind = EXCLUDED.kind,
+									priority = EXCLUDED.priority,
+									topic_key = EXCLUDED.topic_key,
+									expires_at = EXCLUDED.expires_at,
+									supersedes_id = EXCLUDED.supersedes_id,
+									source = EXCLUDED.source,
+									embedding = COALESCE(EXCLUDED.embedding, user_memories.embedding),
+									created_at = now()
+								WHERE user_memories.status <> 'active'
+									OR (user_memories.expires_at IS NOT NULL AND user_memories.expires_at <= now())
+							RETURNING id, kind, content, confidence, created_at
+						), superseded AS (
+							UPDATE user_memories
+							SET status = 'superseded'
+							WHERE user_id = ${userId}
+								AND status = 'active'
+								AND content_hash <> ${prepared.contentHash}
+								AND id = ANY(${prepared.supersedesIds}::uuid[])
+								AND EXISTS (SELECT 1 FROM upserted)
+							RETURNING id
+						)
+						SELECT id, kind, content, confidence, created_at FROM upserted`;
+				}
+				return sql`
+					INSERT INTO user_memories (
+						id, user_id, kind, content, content_hash, embedding, confidence,
+						priority, status, topic_key, expires_at, supersedes_id, source
+					)
+					VALUES (
+						${id}, ${userId}, ${prepared.kind}, ${prepared.content}, ${prepared.contentHash},
+						${vec}::vector, ${input.confidence ?? null},
+						${prepared.priority}, 'active', ${prepared.topicKey},
+						${prepared.expiresAt}::timestamptz, ${prepared.supersedesId}::uuid, ${prepared.source}
+					)
+					ON CONFLICT (user_id, content_hash) DO UPDATE
+						SET status = 'active',
+							kind = EXCLUDED.kind,
+							priority = EXCLUDED.priority,
+							topic_key = EXCLUDED.topic_key,
+							expires_at = EXCLUDED.expires_at,
+							supersedes_id = EXCLUDED.supersedes_id,
+							source = EXCLUDED.source,
+							embedding = COALESCE(EXCLUDED.embedding, user_memories.embedding),
+							created_at = now()
+						WHERE user_memories.status <> 'active'
+							OR (user_memories.expires_at IS NOT NULL AND user_memories.expires_at <= now())
+					RETURNING id, kind, content, confidence, created_at`;
+			})) as Row[];
+			if (rows.length === 0) return { duplicate: true };
 			return { memory: toMemory(rows[0]), duplicate: false };
 		} catch (err) {
 			if (isUniqueViolation(err)) return { duplicate: true };
@@ -104,7 +304,7 @@ export class MemoryRepo {
 		}
 	}
 
-	/** 删除：他人条目/不存在返回 false（路由据此 404） */
+	/** 硬删除：确保删除后后续可无死锁重新写入同内容 */
 	async delete(userId: string, id: string): Promise<boolean> {
 		const rows = (await withRetry(
 			(sql) => sql`
@@ -113,39 +313,67 @@ export class MemoryRepo {
 		return rows.length > 0;
 	}
 
-	/**
-	 * 语义候选 top-n：余弦距离 <=> 升序，用户隔离在 SQL 层；跳过无向量条目。
-	 * 不带距离阈值——阈值交给上层管线（记忆召回的取舍与知识库不同，不在仓储层一刀切）。
-	 */
 	async searchCandidates(
 		userId: string,
 		queryVec: number[],
 		n: number,
 	): Promise<MemoryCandidate[]> {
 		const literal = vectorLiteral(queryVec);
-		const rows = (await withRetry(
-			(sql) => sql`
-			SELECT id, kind, content, confidence, created_at,
-				(embedding <=> ${literal}::vector)::float8 AS distance
-			FROM user_memories
-			WHERE user_id = ${userId} AND embedding IS NOT NULL
-			ORDER BY embedding <=> ${literal}::vector
-			LIMIT ${n}`,
-		)) as Row[];
-		return rows.map((row) => ({ ...toMemory(row), distance: row.distance as number }));
+		try {
+			const rows = (await withRetry(
+				(sql) => sql`
+				SELECT id, kind, content, confidence, created_at,
+					(embedding <=> ${literal}::vector)::float8 AS distance
+				FROM user_memories
+				WHERE user_id = ${userId}
+					AND status = 'active'
+					AND (expires_at IS NULL OR expires_at > now())
+					AND embedding IS NOT NULL
+				ORDER BY embedding <=> ${literal}::vector
+				LIMIT ${n}`,
+			)) as Row[];
+			return rows.map((row) => ({ ...toMemory(row), distance: row.distance as number }));
+		} catch (err) {
+			if (!isUndefinedColumnError(err)) throw err;
+			const rows = (await withRetry(
+				(sql) => sql`
+				SELECT id, kind, content, confidence, created_at,
+					(embedding <=> ${literal}::vector)::float8 AS distance
+				FROM user_memories
+				WHERE user_id = ${userId} AND embedding IS NOT NULL
+				ORDER BY embedding <=> ${literal}::vector
+				LIMIT ${n}`,
+			)) as Row[];
+			return rows.map((row) => ({ ...toMemory(row), distance: row.distance as number }));
+		}
 	}
 
-	/** ILIKE 关键词兜底检索（整串 %q%，与 KbRepo.list 同款） */
 	async keywordList(userId: string, q: string): Promise<UserMemory[]> {
 		const pattern = `%${escapeLike(q.trim())}%`;
-		const rows = (await withRetry(
-			(sql) => sql`
-			SELECT id, kind, content, confidence, created_at
-			FROM user_memories
-			WHERE user_id = ${userId} AND content ILIKE ${pattern} ESCAPE '\\'
-			ORDER BY created_at DESC
-			LIMIT 50`,
-		)) as Row[];
-		return rows.map(toMemory);
+		try {
+			const rows = (await withRetry(
+				(sql) => sql`
+				SELECT id, kind, content, confidence, created_at
+				FROM user_memories
+				WHERE user_id = ${userId}
+					AND status = 'active'
+					AND (expires_at IS NULL OR expires_at > now())
+					AND content ILIKE ${pattern} ESCAPE '\\'
+				ORDER BY created_at DESC
+				LIMIT 50`,
+			)) as Row[];
+			return rows.map(toMemory);
+		} catch (err) {
+			if (!isUndefinedColumnError(err)) throw err;
+			const rows = (await withRetry(
+				(sql) => sql`
+				SELECT id, kind, content, confidence, created_at
+				FROM user_memories
+				WHERE user_id = ${userId} AND content ILIKE ${pattern} ESCAPE '\\'
+				ORDER BY created_at DESC
+				LIMIT 50`,
+			)) as Row[];
+			return rows.map(toMemory);
+		}
 	}
 }

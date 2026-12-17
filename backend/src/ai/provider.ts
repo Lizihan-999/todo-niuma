@@ -79,13 +79,13 @@ export const dashscope: OpenAIProvider = createDashscopeProvider(env.DASHSCOPE_A
  * 请求期动态选模请用 createDashscopeProvider(apiKey)(modelId)——用户钥匙隔离要求下
  * 绝不能直接把这些实例喂给 generateText（会绕过 resolveUserKey，共享钥匙漏给所有用户）。
  */
-export const qwenPlus: LanguageModel = dashscope(QWEN_PLUS);
-export const qwenTurbo: LanguageModel = dashscope(QWEN_TURBO);
-export const qwenMax: LanguageModel = dashscope(QWEN_MAX);
-export const qwenFlash: LanguageModel = dashscope(QWEN_FLASH);
-export const qwenLong: LanguageModel = dashscope(QWEN_LONG);
-export const qwenVlPlus: LanguageModel = dashscope(QWEN_VL_PLUS);
-export const qwenVlMax: LanguageModel = dashscope(QWEN_VL_MAX);
+export const qwenPlus: LanguageModel = dashscope.chat(QWEN_PLUS);
+export const qwenTurbo: LanguageModel = dashscope.chat(QWEN_TURBO);
+export const qwenMax: LanguageModel = dashscope.chat(QWEN_MAX);
+export const qwenFlash: LanguageModel = dashscope.chat(QWEN_FLASH);
+export const qwenLong: LanguageModel = dashscope.chat(QWEN_LONG);
+export const qwenVlPlus: LanguageModel = dashscope.chat(QWEN_VL_PLUS);
+export const qwenVlMax: LanguageModel = dashscope.chat(QWEN_VL_MAX);
 
 /**
  * 判定是否为 AbortSignal.timeout() 触发的 TimeoutError（DOMException 名称 'TimeoutError'）
@@ -117,14 +117,21 @@ export function mapAiSdkError(err: unknown): unknown {
 	// 超时/主动 abort：AI SDK 不一定包成 APICallError（fetch 层直接抛 DOMException），单独处理
 	if (isAbortError(err)) {
 		const mapped: AiError = new Error(
-			`军师迟迟不回话（超时或网络异常）：${(err as Error).message ?? 'aborted'}`.slice(0, 200),
+			`军师迟迟不回话（超时或网络异常）：${(err as Error).message ?? 'aborted'}`.slice(
+				0,
+				200,
+			),
 		);
 		mapped.status = 504;
 		return mapped;
 	}
 	if (!APICallError.isInstance(err)) return err;
 	const status = err.statusCode ?? 0;
-	const detail = (err.responseBody ?? err.message ?? '').slice(0, 200);
+	const rawDetail = err.responseBody ?? err.message ?? '';
+	const detail = (typeof rawDetail === 'string' ? rawDetail : JSON.stringify(rawDetail)).slice(
+		0,
+		200,
+	);
 	const mapped: AiError = new Error('');
 	if (status === 401 || status === 403) {
 		mapped.message = `这把钥匙开不了门（上游拒绝鉴权）：${detail}`;

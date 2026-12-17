@@ -1,4 +1,5 @@
 import type { AiDraftTask, Priority } from '@todo/shared';
+import { recordAiSignal } from '../observability.js';
 import { PRIORITIES, checkDueDate, checkTitle } from '../validate.js';
 
 export interface ParseDraftsResult {
@@ -70,6 +71,9 @@ export function parseDrafts(raw: string): ParseDraftsResult {
 	const { items, dropped } = result;
 
 	const obj = extractJSON(raw);
+	if (!obj && raw.trim() !== '') {
+		recordAiSignal('json_parse_error');
+	}
 	// readText 加性透传：非字符串一律省略（文本拆解契约不输出该字段）
 	if (typeof obj?.readText === 'string') result.readText = obj.readText;
 	const rawItems = obj?.items;

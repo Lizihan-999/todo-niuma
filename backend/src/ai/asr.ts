@@ -26,7 +26,8 @@ const ASR_TIMEOUT_MS = 15_000;
 const RETRY_BACKOFF_MS = 1_000;
 
 /** 百炼原生多模态生成端点（不是 compatible-mode） */
-const ASR_URL = 'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation';
+const ASR_URL =
+	'https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation';
 
 /** 默认识别模型：qwen3-asr-flash（≤5 分钟音频，支持 Base64 Data URL，中文效果与价格都合适） */
 const DEFAULT_ASR_MODEL = 'qwen3-asr-flash';
@@ -133,7 +134,8 @@ function extractAsrText(data: unknown): string {
 	const flat = (output as { text?: unknown }).text;
 	if (typeof flat === 'string') return flat.trim();
 
-	const sentence = (output as { output?: { sentence?: { text?: unknown } } }).output?.sentence?.text;
+	const sentence = (output as { output?: { sentence?: { text?: unknown } } }).output?.sentence
+		?.text;
 	if (typeof sentence === 'string') return sentence.trim();
 
 	return '';
@@ -141,8 +143,10 @@ function extractAsrText(data: unknown): string {
 
 /** 抠 usage（缺省/非法一律 0，绝不影响主流程） */
 function extractAsrUsage(data: unknown): { inputTokens: number; outputTokens: number } {
-	const usage = (data as { usage?: { input_tokens?: unknown; output_tokens?: unknown } } | null)?.usage;
-	const toInt = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : 0);
+	const usage = (data as { usage?: { input_tokens?: unknown; output_tokens?: unknown } } | null)
+		?.usage;
+	const toInt = (v: unknown): number =>
+		typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.trunc(v)) : 0;
 	return { inputTokens: toInt(usage?.input_tokens), outputTokens: toInt(usage?.output_tokens) };
 }
 
@@ -151,7 +155,11 @@ function extractAsrUsage(data: unknown): { inputTokens: number; outputTokens: nu
  * @param apiKey 必填首参：用户自带钥匙（路由层由 resolveUserKey 解析）
  * @param base64Wav 16kHz·mono·16bit WAV 的纯 base64（不含 data: 前缀，路由层已剥离校验）
  */
-async function callAsr(apiKey: string, base64Wav: string, opts: TranscribeOptions): Promise<TranscribeResult> {
+async function callAsr(
+	apiKey: string,
+	base64Wav: string,
+	opts: TranscribeOptions,
+): Promise<TranscribeResult> {
 	const model = opts.model ?? getDefaultAsrModel();
 	const body = {
 		model,
@@ -187,6 +195,8 @@ async function callAsr(apiKey: string, base64Wav: string, opts: TranscribeOption
 				signal: AbortSignal.timeout(ASR_TIMEOUT_MS),
 			});
 		} catch (cause) {
+			if ((cause as { name?: string })?.name === 'AbortError')
+				throw timeoutError(String(cause));
 			const detail = cause instanceof Error ? cause.message : String(cause);
 			// 超时/网络错误也走一次重试；仍失败则抛 504 语义
 			if (attempt === 0) {
