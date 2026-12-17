@@ -8,4 +8,4 @@ RUN pnpm install --frozen-lockfile --filter backend --filter @todo/shared
 COPY shared/ ./shared/
 COPY backend/ ./backend/
 EXPOSE 3301
-CMD ["node", "--import", "tsx", "backend/src/server.ts"]
+CMD ["pnpm", "--filter", "backend", "exec", "tsx", "src/server.ts"]

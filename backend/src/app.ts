@@ -6,6 +6,7 @@ import { createHealthRouter } from './routes/health.js';
 import { createAiRouter } from './routes/ai.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createChatRouter } from './routes/chat.js';
+import { createPlanRouter } from './plans/routes.js';
 import { createKbRouter } from './routes/kb.js';
 import { createProfileRouter } from './routes/profile.js';
 import { createTagsRouter } from './routes/tags.js';
@@ -13,7 +14,14 @@ import { createTasksRouter } from './routes/tasks.js';
 import { createWxAuthRouter } from './routes/wx-auth.js';
 import { createUploadRouter } from './routes/upload.js';
 import { createPrivacyRouter } from './routes/privacy.js';
-import { contentSecurityMiddleware } from './middleware/content-security.js';
+import { flagOff } from './flags.js';
+import { handleMcpJsonRpc, type McpJsonRpcRequest } from './mcp/server.js';
+import { httpMetricsMiddleware } from './observability.js';
+import {
+	assertContentAllowed,
+	createContentSecurityMiddleware,
+	type ContentSecurityDeps,
+} from './middleware/content-security.js';
 import { getDatabaseUrl, withRetry } from './db.js';
 import { JsonRepo, PostgresRepo, type TodoRepo } from './repo.js';
 
@@ -25,11 +33,17 @@ export interface ApiError extends Error {
 
 export type RepoKind = 'postgres' | 'json' | 'none';
 
-export function createApp(repo: TodoRepo, repoKind: RepoKind = 'json'): express.Express {
+export function createApp(
+	repo: TodoRepo,
+	repoKind: RepoKind = 'json',
+	securityDeps?: ContentSecurityDeps,
+): express.Express {
 	const app = express();
+	const contentSecurityMiddleware = createContentSecurityMiddleware(securityDeps);
 
 	// cookie 解析前置：AI 路由挂载在全局 body 解析之前，同样依赖它
 	app.use(cookieParser());
+	app.use(httpMetricsMiddleware());
 
 	// AI 路由：鉴权 + 4mb 解析（识图 base64 较大），必须先于全局 100kb 解析挂载，
 	// 否则 body 会被全局解析器按 100kb 截断（413）
@@ -40,14 +54,34 @@ export function createApp(repo: TodoRepo, repoKind: RepoKind = 'json'): express.
 		'/api/profile',
 		requireAuth,
 		express.json({ limit: '512kb' }),
+		contentSecurityMiddleware,
 		createProfileRouter(repo),
 	);
 
 	// 三期知识库路由：鉴权 + 1mb 解析（批量 20 条 × 2000 字），先于全局 100kb 解析
-	app.use('/api/kb', requireAuth, express.json({ limit: '1mb' }), contentSecurityMiddleware, createKbRouter(repo));
+	app.use(
+		'/api/kb',
+		requireAuth,
+		express.json({ limit: '1mb' }),
+		contentSecurityMiddleware,
+		createKbRouter(repo),
+	);
 
 	// 四期陪伴型 Agent 会话路由：鉴权 + 100kb 解析（仿 kb 挂载模式）
-	app.use('/api/chat', requireAuth, express.json({ limit: '100kb' }), contentSecurityMiddleware, createChatRouter(repo));
+	app.use(
+		'/api/chat/plans',
+		requireAuth,
+		express.json({ limit: '100kb' }),
+		contentSecurityMiddleware,
+		createPlanRouter(repo),
+	);
+	app.use(
+		'/api/chat',
+		requireAuth,
+		express.json({ limit: '100kb' }),
+		contentSecurityMiddleware,
+		createChatRouter(repo),
+	);
 
 	app.use(express.json({ limit: '100kb' }));
 
@@ -59,10 +93,34 @@ export function createApp(repo: TodoRepo, repoKind: RepoKind = 'json'): express.
 
 	// 业务路由：一律前置鉴权，未登录统一 401
 	app.use('/api/tasks', requireAuth, contentSecurityMiddleware, createTasksRouter(repo));
-	app.use('/api/tags', requireAuth, createTagsRouter(repo));
+	app.use('/api/tags', requireAuth, contentSecurityMiddleware, createTagsRouter(repo));
+
+	// MCP JSON-RPC 2.0 服务端点（前置鉴权，可用 AI_MCP=off 关闭）
+	app.post('/api/mcp', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+		if (flagOff('AI_MCP')) {
+			res.status(503).json({ error: 'MCP 服务暂未开放（AI_MCP=off）' });
+			return;
+		}
+		try {
+			const userId = (req as unknown as { userId: string }).userId;
+			const rpcReq = (req.body ?? {}) as McpJsonRpcRequest;
+			const rpcRes = await handleMcpJsonRpc(rpcReq, { repo, userId, securityDeps });
+			if (rpcRes === null) {
+				res.status(204).end();
+				return;
+			}
+			res.json(rpcRes);
+		} catch (err) {
+			next(err);
+		}
+	});
 
 	// 文件上传路由：鉴权 + multer multipart（不走 JSON body 解析）
-	app.use('/api', requireAuth, createUploadRouter(repo));
+	app.use(
+		'/api',
+		requireAuth,
+		createUploadRouter(repo, (req, texts) => assertContentAllowed(req, texts, securityDeps)),
+	);
 
 	// /api 下未匹配的路由统一 404
 	app.use('/api', (_req: Request, res: Response) => {
@@ -71,6 +129,15 @@ export function createApp(repo: TodoRepo, repoKind: RepoKind = 'json'): express.
 
 	// 统一错误中间件：所有异常都收敛为 { error, code? }（code 存在才下发）
 	app.use((err: ApiError, _req: Request, res: Response, _next: NextFunction) => {
+		if (err && (err as { name?: string }).name === 'MulterError') {
+			const code = (err as { code?: string }).code;
+			const status = code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+			res.status(status).json({
+				error: err.message || '文件上传参数错误',
+				...(code ? { code } : {}),
+			});
+			return;
+		}
 		const status = typeof err.status === 'number' && err.status >= 400 ? err.status : 500;
 		const message = err.message || 'Internal server error';
 		if (status >= 500) {

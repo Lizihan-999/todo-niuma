@@ -1,9 +1,10 @@
-﻿import { randomUUID } from 'node:crypto';
+﻿import { createHash, randomUUID } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
+import { unbindWechatAccount } from '../account-ops.js';
 import { requireAuth, signToken } from '../auth.js';
 import { env } from '../env.js';
 import { readBody } from '../http.js';
-import { withRetry } from '../db.js';
+import { getDatabaseUrl, withRetry } from '../db.js';
 
 /** 微信小程序 code2session 接口地址 */
 const WX_CODE2SESSION_URL = 'https://api.weixin.qq.com/sns/jscode2session';
@@ -36,7 +37,9 @@ async function code2session(code: string): Promise<WxSession> {
 	}
 	const data = (await res.json()) as WxSession;
 	if (data.errcode || !data.openid) {
-		const err = new Error(`微信登录失败：${data.errmsg || '未知错误'}（code=${data.errcode}）`) as Error & { status: number };
+		const err = new Error(
+			`微信登录失败：${data.errmsg || '未知错误'}（code=${data.errcode}）`,
+		) as Error & { status: number };
 		err.status = 401;
 		throw err;
 	}
@@ -44,23 +47,46 @@ async function code2session(code: string): Promise<WxSession> {
 }
 
 /** 按 openid 查找用户 */
-async function findUserByOpenid(openid: string): Promise<{ id: string; username: string; display_name: string | null } | null> {
+async function findUserByOpenid(
+	openid: string,
+): Promise<{ id: string; username: string; display_name: string | null } | null> {
 	const rows = (await withRetry(
 		(sql) => sql`SELECT id, username, display_name FROM users WHERE wx_openid = ${openid}`,
 	)) as Array<{ id: string; username: string; display_name: string | null }>;
 	return rows[0] ?? null;
 }
 
-/** 创建微信用户（无密码占位） */
-async function createWxUser(openid: string): Promise<{ id: string; username: string }> {
+/** 创建微信用户（无密码占位，防截断碰撞 + 并发唯一冲突重查） */
+async function createWxUser(
+	openid: string,
+): Promise<{ id: string; username: string; display_name?: string | null }> {
 	const id = randomUUID();
-	const username = `wx_${openid.substring(0, 8)}`;
-	await withRetry(
-		(sql) => sql`
-			INSERT INTO users (id, username, password_hash, wx_openid)
-			VALUES (${id}, ${username}, '__wx_no_password__', ${openid})`,
-	);
-	return { id, username };
+	const username = `wx_${createHash('sha256').update(openid, 'utf8').digest('hex').slice(0, 16)}`;
+	try {
+		await withRetry(
+			(sql) => sql`
+				INSERT INTO users (id, username, password_hash, wx_openid)
+				VALUES (${id}, ${username}, '__wx_no_password__', ${openid})`,
+		);
+		return { id, username };
+	} catch (err) {
+		const code = (err as { code?: unknown } | null)?.code;
+		if (code === '23505') {
+			const raced = await findUserByOpenid(openid);
+			if (raced) return raced;
+		}
+		throw err;
+	}
+}
+
+function requirePostgresForWx(res: Response): boolean {
+	if (!getDatabaseUrl()) {
+		res.status(503).json({
+			error: '微信账号功能需要云端 PostgreSQL（REPO_MODE=json 下不可用）',
+		});
+		return false;
+	}
+	return true;
 }
 
 /** 检查 openid 是否已被其他用户绑定 */
@@ -77,6 +103,7 @@ export function createWxAuthRouter(): Router {
 	// POST /api/auth/wx-login —— 微信小程序静默登录
 	router.post('/wx-login', async (req: Request, res: Response, next) => {
 		try {
+			if (!requirePostgresForWx(res)) return;
 			const body = readBody(req);
 			const code = body.code;
 			if (typeof code !== 'string' || code.trim() === '') {
@@ -100,7 +127,8 @@ export function createWxAuthRouter(): Router {
 				user: {
 					id: user.id,
 					username: user.username,
-					displayName: (user as { display_name?: string | null }).display_name ?? user.username,
+					displayName:
+						(user as { display_name?: string | null }).display_name ?? user.username,
 				},
 			});
 		} catch (err) {
@@ -111,6 +139,7 @@ export function createWxAuthRouter(): Router {
 	// POST /api/auth/wx-bind —— 已登录用户绑定微信
 	router.post('/wx-bind', requireAuth, async (req: Request, res: Response, next) => {
 		try {
+			if (!requirePostgresForWx(res)) return;
 			const body = readBody(req);
 			const code = body.code;
 			if (typeof code !== 'string' || code.trim() === '') {
@@ -131,6 +160,22 @@ export function createWxAuthRouter(): Router {
 				(sql) => sql`UPDATE users SET wx_openid = ${session.openid} WHERE id = ${userId}`,
 			);
 			res.json({ ok: true });
+		} catch (err) {
+			next(err);
+		}
+	});
+
+	// DELETE /api/auth/wx-bind —— 解除微信绑定（保留密码账号）
+	router.delete('/wx-bind', requireAuth, async (req: Request, res: Response, next) => {
+		try {
+			if (!requirePostgresForWx(res)) return;
+			const userId = (req as unknown as { userId: string }).userId;
+			const outcome = await unbindWechatAccount(userId);
+			if (!outcome.ok) {
+				res.status(outcome.status).json({ error: outcome.error, code: outcome.code });
+				return;
+			}
+			res.json({ ok: true, unbound: true });
 		} catch (err) {
 			next(err);
 		}

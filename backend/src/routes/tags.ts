@@ -30,7 +30,7 @@ export function createTagsRouter(repo: TodoRepo): Router {
 
 		const error = combineErrors([
 			checkTagName(body.name),
-			body.color !== undefined ? checkTagColor(body.color) : null,
+			body.color !== undefined && body.color !== null ? checkTagColor(body.color) : null,
 		]);
 		if (error) {
 			res.status(400).json({ error });
@@ -39,7 +39,7 @@ export function createTagsRouter(repo: TodoRepo): Router {
 
 		const name = (body.name as string).trim();
 		const tag: Tag = { id: randomUUID(), name, createdAt: new Date().toISOString() };
-		if (body.color !== undefined) tag.color = body.color as string;
+		if (body.color !== undefined && body.color !== null) tag.color = body.color as string;
 
 		const outcome = await repo.createTag(userId, tag);
 		if (outcome.duplicate) {
@@ -63,7 +63,9 @@ export function createTagsRouter(repo: TodoRepo): Router {
 		const body = readBody(req);
 		const error = combineErrors([
 			'name' in body ? checkTagName(body.name) : null,
-			'color' in body && body.color !== undefined ? checkTagColor(body.color) : null,
+			'color' in body && body.color !== undefined && body.color !== null
+				? checkTagColor(body.color)
+				: null,
 		]);
 		if (error) {
 			res.status(400).json({ error });
@@ -80,7 +82,8 @@ export function createTagsRouter(repo: TodoRepo): Router {
 			fields.name = name;
 		}
 		if ('color' in body) {
-			fields.color = body.color === undefined ? null : (body.color as string);
+			fields.color =
+				body.color === undefined || body.color === null ? null : (body.color as string);
 		}
 
 		const outcome = await repo.updateTag(userId, tag.id, fields);

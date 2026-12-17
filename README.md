@@ -1,6 +1,10 @@
 # Todo App
 
-一个全栈待办应用，采用 pnpm workspace 管理 `shared` / `backend` / `frontend` 三个包。
+一个支持 Web 与微信小程序的待办和 AI Agent 应用，采用 pnpm workspace 管理五个包。
+
+聊天页提供可恢复的通用目标规划：LangGraph 检查点、阶段草稿、人工审核、逐项幂等创建及真实任务进度。默认关闭；架构、迁移和验收状态见 [目标规划 Agent](docs/arch/goal-agent.md)，评测用例见 [中文目标集](docs/evals/goal-planning-goals.json)。旧一周计划记录继续可查和恢复。
+
+当前 Agent 架构由 LangGraph JS 目标规划图、可开关的聊天图和自研聊天 Loop 回退组成。运行约束、业务幂等和未完成的真实部署验收见 [Agent 架构](docs/arch/agent-platform-target.md)；项目后端使用 TypeScript，不依赖 Python 服务。
 
 ## 目录结构
 
@@ -8,7 +12,10 @@
 ├── shared/          # 类型单一来源（@todo/shared，仅类型，无构建产物）
 ├── backend/         # Express + TypeScript + tsx 后端 API
 │   └── data/        # 运行时数据（db.json，首次写入时自动生成）
-└── frontend/        # 前端（占位，由后续任务实现）
+├── frontend/        # Vue Web 客户端
+└── packages/
+    ├── api-core/    # 双端共享 API、类型和 SSE 协议
+    └── miniprogram/ # Uni-app 微信小程序
 ```
 
 ## 环境要求
@@ -29,7 +36,7 @@ corepack pnpm install
 # 仅启动后端（http://localhost:3301）
 corepack pnpm dev:backend
 
-# 仅启动前端（占位）
+# 启动 Web 前端（Vite，默认 5173）
 corepack pnpm dev:frontend
 
 # 同时启动前后端
@@ -58,7 +65,7 @@ corepack pnpm format
 ## 数据文件
 
 - 位置：`backend/data/db.json`
-- 首次写入数据时自动创建，格式为 `{ "tasks": [], "tags": [] }`
+- 首次写入数据时自动创建，任务/标签记录含 `userId`，本地账号保存在可选的 `users` 数组中（仅密码哈希）。旧 `{ "tasks": [], "tags": [] }` 文件仍可加载。
 - 写入策略：先写 `db.json.tmp` 再原子重命名覆盖，进程内写操作串行化
 - 启动时若 `db.json` JSON 解析失败，会自动备份为 `db.json.bak-<时间戳>` 并重建空库；文件存在但不可读（权限/被占用/是目录）时告警并以空库启动；顶层形状合法但个别元素畸形时过滤剔除并告警，保留其余合法数据
 
@@ -191,6 +198,10 @@ Vercel 会自动识别 `vercel.json` 中的多服务声明，分别构建 fronte
 | `AI_EMBED_MODEL` | 向量化模型（默认 `text-embedding-v4`） |
 | `AI_RERANK_MODEL` | 重排模型（默认 `gte-rerank-v2`） |
 | `AGENT_LOOP_MODEL` | Agent 循环中间轮模型（默认取文本白名单最低档） |
+| `AI_WEEK_PLAN` | 设为 `on` 后端才开放一周计划 API（需先迁移检查点） |
+| `AI_GOAL_PLAN` | 设为 `on` 后端允许新建通用目标计划，并开放旧记录查询与恢复 |
+| `VITE_GOAL_PLAN` | 设为 `on` 后 Web 和小程序显示“规划目标”入口 |
+| `AI_CHAT_GRAPH` | 设为 `on` 后，带 `clientTurnId` 的普通聊天走 LangGraph 图；否则沿用自研 Loop |
 | `DASHSCOPE_BASE_URL` | 自定义 API 端点（默认百炼兼容模式） |
 | `NEON_AUTH_BASE_URL` | Neon Auth 服务地址 |
 | `VITE_NEON_AUTH_URL` | 前端 Neon Auth URL |
@@ -268,3 +279,46 @@ Backend Serverless Function 配置为 `maxDuration: 300`（300 秒 = 5 分钟）
 4. **默认启用 SSE 流式**：`AGENT_STREAM=off` 为逃生门，设为 off 后回退整段 JSON 响应（兼容不支持 SSE 的客户端或调试场景）。
 
 以上结论已在 `backend/src/routes/chat.ts` 中落地实现（见 `flushHeaders()` / `HEARTBEAT_MS = 15_000` / `REQUEST_BUDGET_MS = 265_000`）。
+
+
+## 双端修正说明（2026-09-24）
+
+- Web 登录使用 HttpOnly Cookie。小程序密码登录/注册显式传 `X-Auth-Mode: bearer`，保存返回的 token，后续请求携带 `Authorization: Bearer ...`；微信一键登录仍使用原接口。
+- Web 个人资料及标签缓存按用户 ID、登录会话代次隔离，退出清理缓存，旧请求和旧修改响应不回写新账号。
+- 小程序聊天支持 SSE 和 JSON 回退。HTTP 错误、无终帧结束、主动取消均结束等待；网络超时为 120 秒，并向服务端请求 110 秒预算。预算主要约束模型调用，工具取消仍有后续工作。
+- 显式选模贯穿工具轮、直答和补偿轮。Agent token 用量按实际请求模型分组，费用依项目静态单价估算；仅统计已收到的 Agent usage，不含摘要、embedding、rerank、语音及未返回 usage 的调用。旧记录缺少模型明细时显示未知估算，不回填虚构模型。
+- 内容审核覆盖 `/api/chat/send` 的 message、任务和知识库的单条/批量文本，以及知识库上传提取后的文本。明确拒绝返回 `CONTENT_BLOCKED`；无微信配置、无 openid 或审核服务故障仍按现有策略放行，不能视为审核通过。图片二进制审核回调闭环尚未实现。
+- 可选开关、凭据、运行模式的空字符串视为未设置；非法枚举和生产环境缺少/过短 JWT 仍拒绝启动。数据库 URL 空串保留现有语义。
+- 本地 JSON 仓储的任务、标签、每日打卡和统计同样按账号隔离，用户 ID 持久化后可在重启时恢复归属。旧文件中无 `userId` 的任务/标签保留在原文件，只归内部 `local` 身份；不会自动分配给任一注册账号，导入前需要明确归属。本次未改写开发者现有数据文件。JSON 模式下个人资料和 AI Key 仍使用既有的进程内存，不提供云数据库级的持久化能力。
+- 当前检索是 pgvector 向量 + ILIKE 关键词 + RRF + rerank，未实现 BM25。
+- RAG 证据装配已按问题从长块选择片段，并为知识库命中附上资料编号和来源；效果评测与后续召回优化见 [RAG 优化计划](docs/evals/rag-optimization.md)。
+
+### 用量字段迁移
+
+本次新增 `chat_messages.usage_details JSONB`，允许 NULL；现有历史数据无需回填。部署新后端前先在目标数据库完成加性迁移：
+
+```sql
+ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS usage_details JSONB;
+```
+
+完整初始化脚本也包含幂等补列与列检查。`corepack pnpm --filter backend migrate:dry` 可离线查看迁移步骤；实际执行仍须遵循脚本对目标数据库的环境限制。已通过 dry-run，并在一次性内存PostgreSQL中执行实际迁移脚本；尚未连接独立PostgreSQL/Neon实例进行部署验收。
+
+### 开发与验证
+
+```powershell
+corepack pnpm dev:mp
+corepack pnpm test
+corepack pnpm typecheck
+corepack pnpm --filter @todo/frontend build
+corepack pnpm build:mp
+corepack pnpm test:e2e
+```
+
+小程序构建输出在 `packages/miniprogram/dist/build/mp-weixin`，通过微信开发者工具导入。E2E 固定使用独立端口 33391/35173、每次新建临时 JSON 库，禁止复用已有服务器；不需要云数据库或真实模型 Key。修正记录见 [验收报告](docs/correction-report-2026-09-24.md)。
+
+
+### 数据库集成回归（无需云数据库）
+
+`corepack pnpm --filter backend test:postgres` 使用一次性的 PGlite + pgvector 内存数据库，覆盖实际迁移脚本的旧库升级/重复执行/空库初始化，以及生产仓储SQL、用量读回、批量原子性、账号隔离和向量检索。默认 `corepack pnpm test` 也包含这些检查。
+
+数据库传输在测试进程内被替换，连接目标固定为offline.invalid，不读取真实数据库数据；生产驱动与SQL保持原样。它不替代Neon网络、连接池、权限及微信真机验收。任务批量审核按接口真实的 `tasks` 字段检查，知识库批量审核使用 `items`。

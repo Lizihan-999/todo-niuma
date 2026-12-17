@@ -40,6 +40,10 @@ const modelList = z
 
 /** 功能开关（flags.ts flagOff 消费）：仅识别 'off'，其它值一律视为开启 → 合法值只有 'off' */
 const offSwitch = z.literal('off');
+/** 二态开关（计划/图/细粒度开关）：仅识别 'on' 或 'off'（允许空串归一为 undefined） */
+const onOffSwitch = z.preprocess(emptyToUndef, z.enum(['on', 'off']).optional());
+/** 非负整数配置项（允许空串归一为 undefined） */
+const nonNegInt = z.preprocess(emptyToUndef, z.coerce.number().int().min(0).optional());
 
 /**
  * Postgres 连接串：允许空串（见文件头原则 3，local-test.env 用空值做防御纵深，
@@ -60,15 +64,15 @@ const httpUrl = z.union([
 
 const serverEnvSchema = z.object({
 	// ── 运行时基础 ────────────────────────────────────────────────
-	NODE_ENV: z.preprocess(emptyToUndef, z.enum(['development', 'test', 'production'])).optional(),
+	NODE_ENV: z.preprocess(emptyToUndef, z.enum(['development', 'test', 'production']).optional()),
 	/** Vercel 运行时注入 VERCEL=1（app.ts isProductionRuntime 消费） */
-	VERCEL: z.preprocess(emptyToUndef, z.string()).optional(),
+	VERCEL: z.preprocess(emptyToUndef, z.string().optional()),
 	/** server.ts 监听端口；非法值由下方交叉校验按既有文案 exit(1)（改造前 server.ts 手动校验的同款行为） */
-	PORT: z.preprocess(emptyToUndef, z.coerce.number().int().min(1).max(65535)).optional(),
+	PORT: z.preprocess(emptyToUndef, z.coerce.number().int().min(1).max(65535).optional()),
 
 	// ── 仓储选择（任务 #24/#56 历史 pitfall 的核心变量）─────────────
 	/** 三态：undefined(未设置) | 'json'(本地逃生门) | 'postgres'；非法值启动即报错（根治拼写漂移静默连生产） */
-	REPO_MODE: z.preprocess(emptyToUndef, z.enum(['json', 'postgres'])).optional(),
+	REPO_MODE: z.preprocess(emptyToUndef, z.enum(['json', 'postgres']).optional()),
 	/** 连接串三兄弟：空串按原样透传（见文件头原则 3）；非空时必须是 postgres(ql):// URL */
 	DATABASE_URL: pgUrl.optional(),
 	DATABASE_URL_UNPOOLED: pgUrl.optional(),
@@ -76,16 +80,17 @@ const serverEnvSchema = z.object({
 
 	// ── 鉴权与密钥 ────────────────────────────────────────────────
 	/** 本地/测试允许缺失（auth.ts getSecret 惰性抛错语义保留）；生产缺失或非空但 <16 字符 → 启动即报错 */
-	JWT_SECRET: z
-		.preprocess(emptyToUndef, z.string().min(16, 'JWT_SECRET 至少 16 字符'))
-		.optional(),
+	JWT_SECRET: z.preprocess(
+		emptyToUndef,
+		z.string().min(16, 'JWT_SECRET 至少 16 字符').optional(),
+	),
 	/** 运维兜底共享百炼钥匙（routes/ai.ts resolveUserKey 惰性消费，AI 功能可选） */
-	DASHSCOPE_API_KEY: z.preprocess(emptyToUndef, z.string().min(1)).optional(),
+	DASHSCOPE_API_KEY: z.preprocess(emptyToUndef, z.string().min(1).optional()),
 	/** 用户自带钥匙的 AES-256-GCM 主密钥（ai/secrets.ts 惰性消费，缺失时 503 语义保留） */
-	AI_KEY_ENCRYPTION_SECRET: z.preprocess(emptyToUndef, z.string().min(1)).optional(),
+	AI_KEY_ENCRYPTION_SECRET: z.preprocess(emptyToUndef, z.string().min(1).optional()),
 	/** 微信小程序凭据（wx-auth / content-security 惰性消费，缺失时 503/放行语义保留） */
-	WX_APPID: z.preprocess(emptyToUndef, z.string().min(1)).optional(),
-	WX_SECRET: z.preprocess(emptyToUndef, z.string().min(1)).optional(),
+	WX_APPID: z.preprocess(emptyToUndef, z.string().min(1).optional()),
+	WX_SECRET: z.preprocess(emptyToUndef, z.string().min(1).optional()),
 
 	// ── AI 配置（消费处全部保持惰性读取，此处仅启动期格式体检）──────
 	DASHSCOPE_BASE_URL: httpUrl.optional(),
@@ -111,8 +116,44 @@ const serverEnvSchema = z.object({
 	AI_HYBRID: offSwitch.optional(),
 	AI_RAG: offSwitch.optional(),
 	AI_RERANK: offSwitch.optional(),
+	AI_IMAGE_PARSE: offSwitch.optional(),
+	KB_UPLOAD: offSwitch.optional(),
+	AI_SKILLS: offSwitch.optional(),
+	AI_MCP: offSwitch.optional(),
+	/** 计划与图开关（含三级细粒度开关：创建/执行/查询） */
+	AI_GOAL_PLAN: onOffSwitch,
+	AI_WEEK_PLAN: onOffSwitch,
+	AI_CHAT_GRAPH: onOffSwitch,
+	AI_PLAN_CREATE: onOffSwitch,
+	AI_PLAN_EXECUTE: onOffSwitch,
+	AI_PLAN_QUERY: onOffSwitch,
 	/** 共享钥匙兜底开关：仅识别 'on'（routes/ai.ts resolveUserKey 消费） */
 	AI_SHARED_KEY_FALLBACK: z.literal('on').optional(),
+	/** 内容审核降级策略：open=故障跳过（默认），closed=故障拦截 503 */
+	CONTENT_SECURITY_FAIL_MODE: z.preprocess(emptyToUndef, z.enum(['open', 'closed']).optional()),
+
+	// ── RAG / 自适应上下文 / MCP 治理开关（消费处惰性读取）──────────
+	AI_RAG_MODE: z.preprocess(
+		emptyToUndef,
+		z.enum(['offline_local', 'live_dashscope', 'offline', 'live']).optional(),
+	),
+	AI_LIVE_EMBED: onOffSwitch,
+	AI_RAG_ROUTER: onOffSwitch,
+	AI_ADAPTIVE_CONTEXT: onOffSwitch,
+	AI_TRAJECTORY_FEEDBACK: onOffSwitch,
+	MCP_READ_ONLY: onOffSwitch,
+	AI_CONTEXT_BUDGET_TOKENS: nonNegInt,
+
+	// ── 费用限额、可观测性与外部只读 MCP ─────────────────────────
+	AI_DAILY_CHAT_LIMIT: nonNegInt,
+	AI_DAILY_PLAN_LIMIT: nonNegInt,
+	AI_MAX_TOOL_CALLS_PER_TURN: nonNegInt,
+	AI_USER_DAILY_BUDGET_FEN: nonNegInt,
+	AI_PLATFORM_DAILY_BUDGET_FEN: nonNegInt,
+	AI_PLATFORM_MONTHLY_BUDGET_FEN: nonNegInt,
+	METRICS_BEARER_TOKEN: z.preprocess(emptyToUndef, z.string().min(1).optional()),
+	ALERT_WEBHOOK_URL: httpUrl.optional(),
+	MCP_EXTERNAL_SERVERS: z.preprocess(emptyToUndef, z.string().optional()),
 });
 
 export type Env = z.infer<typeof serverEnvSchema>;

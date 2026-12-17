@@ -65,6 +65,31 @@ module.exports = {
 			from: { path: '^packages/api-core/src/.+' },
 			to: { path: '^(backend|frontend)/src/.+' },
 		},
+		{
+			name: 'backend-lower-layers-not-to-routes',
+			severity: 'error',
+			comment: '运行时、应用流程、Agent 与仓储不能依赖 HTTP 路由。',
+			from: {
+				path: '^backend/src/(agent-runtime|agent|chat|plans|db)/|^backend/src/(repo|chat-repo|memory-repo|kb-repo)\\.ts$',
+			},
+			to: { path: '^backend/src/routes/' },
+		},
+		{
+			name: 'backend-runtime-not-to-applications',
+			severity: 'error',
+			comment: 'Agent 运行契约不依赖聊天或规划应用流程。',
+			from: { path: '^backend/src/agent-runtime/' },
+			to: { path: '^backend/src/(chat|plans|routes)/' },
+		},
+		{
+			name: 'backend-repositories-not-to-applications',
+			severity: 'error',
+			comment: '仓储只负责数据访问，不反向依赖 Agent 和应用流程。',
+			from: {
+				path: '^backend/src/(db/|repo\\.ts$|chat-repo\\.ts$|memory-repo\\.ts$|kb-repo\\.ts$)',
+			},
+			to: { path: '^backend/src/(agent|agent-runtime|chat|plans|routes)/' },
+		},
 	],
 
 	options: {

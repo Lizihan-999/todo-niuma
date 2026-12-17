@@ -31,3 +31,6 @@ backend/local-test.env
 
 # temporary review diff artifact
 .review-diff.txt
+.agents/.write_lease.json
+!.env.example
+!backend/.env.example

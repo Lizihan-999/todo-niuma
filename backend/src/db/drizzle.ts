@@ -29,7 +29,7 @@ export function getDb(): Db {
 		if (!connectionString) {
 			throw new Error(
 				'[drizzle] DATABASE_URL 未配置，无法创建 Drizzle 实例。' +
-				'请确保 REPO_MODE=postgres 且设置了有效的连接串。',
+					'请确保 REPO_MODE=postgres 且设置了有效的连接串。',
 			);
 		}
 		const sql = neon(connectionString);

@@ -1,0 +1,22 @@
+# 独立预发布环境编排（用于验证真实 PostgreSQL + pgvector、连接池并发、迁移与断流恢复）
+# 启动命令：docker compose -f docker-compose.staging.yml up -d
+services:
+  staging-postgres:
+    image: pgvector/pgvector:pg16
+    container_name: todo-staging-pg
+    environment:
+      POSTGRES_USER: todo_staging
+      POSTGRES_PASSWORD: todo_staging_local_only
+      POSTGRES_DB: todo_staging
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - staging_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U todo_staging -d todo_staging"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  staging_pg_data:

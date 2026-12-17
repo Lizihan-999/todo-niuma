@@ -40,7 +40,9 @@ function selectRepo(): { repo: TodoRepo; kind: RepoKind } {
 }
 
 const { repo, kind: repoKind } = selectRepo();
-console.log(`[backend] storage: ${repoKind === 'postgres' ? 'Neon Postgres' : 'JSON file (local fallback)'}`);
+console.log(
+	`[backend] storage: ${repoKind === 'postgres' ? 'Neon Postgres' : 'JSON file (local fallback)'}`,
+);
 
 if (repo instanceof JsonRepo) {
 	// 启动时先把持久化数据读入内存；

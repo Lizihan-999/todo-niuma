@@ -2,13 +2,15 @@ import { createHash } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import type { KbItem, KbSource } from '@todo/shared';
 import { embed } from '../ai/client.js';
+import { authorizeAiCall, estimateAiCostFromTexts, recordAiUsage } from '../ai/quota.js';
 import { getDatabaseUrl } from '../db.js';
 import { readBody } from '../http.js';
 import { combineErrors } from '../validate.js';
-import { resolveUserKey } from './ai.js';
 import { KbRepo, type KbInsertInput } from '../kb-repo.js';
 import { checkKbContent, checkKbSource, checkKbSourceRef, checkKbTitle } from '../kb-validate.js';
 import type { TodoRepo } from '../repo.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** 单用户知识库配额上限 */
 const KB_QUOTA_MAX = 500;
@@ -66,7 +68,7 @@ export function createKbRouter(repo: TodoRepo): Router {
 	const router = Router();
 	const kb = new KbRepo();
 
-	/** 知识库是云端功能：无云库连接串时所有端点 503 明确文案 */
+	/** 知识库是云端功能：无云库连接串或 JSON 仓储模式时所有端点 503 明确文案 */
 	function requireCloud(res: Response): boolean {
 		if (!getDatabaseUrl()) {
 			res.status(503).json({ error: '知识库是云端功能，服务端还没连上云库' });
@@ -87,23 +89,49 @@ export function createKbRouter(repo: TodoRepo): Router {
 		}
 
 		try {
-			const apiKey = await resolveUserKey(repo, userId);
-			const [vec] = await embed(apiKey, [q]);
+			const auth = await authorizeAiCall(repo, userId, 'embed');
+			const started = Date.now();
+			let vec: number[] | undefined;
+			try {
+				[vec] = await embed(auth.apiKey, [q]);
+				const est = estimateAiCostFromTexts(q, '');
+				await recordAiUsage({
+					userId,
+					feature: 'embed',
+					model: process.env.AI_EMBED_MODEL ?? 'text-embedding-v4',
+					usedSharedKey: auth.usedSharedKey,
+					reservationId: auth.reservationId,
+					tokensIn: est.tokensIn,
+					tokensOut: 0,
+					latencyMs: Date.now() - started,
+					status: 'ok',
+				});
+			} catch (err) {
+				await recordAiUsage({
+					userId,
+					feature: 'embed',
+					model: process.env.AI_EMBED_MODEL ?? 'text-embedding-v4',
+					usedSharedKey: auth.usedSharedKey,
+					reservationId: auth.reservationId,
+					latencyMs: Date.now() - started,
+					status: 'failed',
+					errorCode: (err as { code?: string })?.code,
+				});
+				throw err;
+			}
 			res.json({ items: await kb.searchTopK(userId, vec, KB_SEARCH_TOP_K) });
 		} catch {
-			// 语义检索任何环节失败（无钥匙/上游异常）都降级关键词兜底，不阻断列表
+			// 语义检索任何环节失败（无钥匙/额度耗尽/上游异常）都降级关键词兜底，不阻断列表
 			res.json({ items: await fallbackKeywordList(kb, userId, q) });
 		}
 	});
 
-	// POST /api/kb/items —— 单条入库：钥匙 → 校验 → 配额 → 去重哈希 → 向量化 → 写入
+	// POST /api/kb/items —— 单条入库：校验 → 配额 → 钥匙 → 向量化 → 写入
 	router.post('/items', async (req: Request, res: Response, next) => {
 		if (!requireCloud(res)) return;
 		const userId = requestUserId(req);
 
 		try {
-			const apiKey = await resolveUserKey(repo, userId);
-
 			const body = readBody(req);
 			const error = combineErrors([
 				checkKbContent(body.content),
@@ -124,7 +152,36 @@ export function createKbRouter(repo: TodoRepo): Router {
 			}
 
 			const content = body.content as string;
-			const [vec] = await embed(apiKey, [content]);
+			const auth = await authorizeAiCall(repo, userId, 'embed');
+			const started = Date.now();
+			let vec: number[];
+			try {
+				[vec] = await embed(auth.apiKey, [content]);
+				const est = estimateAiCostFromTexts(content, '');
+				await recordAiUsage({
+					userId,
+					feature: 'embed',
+					model: process.env.AI_EMBED_MODEL ?? 'text-embedding-v4',
+					usedSharedKey: auth.usedSharedKey,
+					reservationId: auth.reservationId,
+					tokensIn: est.tokensIn,
+					tokensOut: 0,
+					latencyMs: Date.now() - started,
+					status: 'ok',
+				});
+			} catch (err) {
+				await recordAiUsage({
+					userId,
+					feature: 'embed',
+					model: process.env.AI_EMBED_MODEL ?? 'text-embedding-v4',
+					usedSharedKey: auth.usedSharedKey,
+					reservationId: auth.reservationId,
+					latencyMs: Date.now() - started,
+					status: 'failed',
+					errorCode: (err as { code?: string })?.code,
+				});
+				throw err;
+			}
 			const input = toInsertInput(
 				{
 					title: body.title as string | undefined,
@@ -188,8 +245,6 @@ export function createKbRouter(repo: TodoRepo): Router {
 		}
 
 		try {
-			const apiKey = await resolveUserKey(repo, userId);
-
 			// 配额先查：现有 + 新增 ≤ 500
 			const existing = await kb.count(userId);
 			if (existing + (body.items as unknown[]).length > KB_QUOTA_MAX) {
@@ -205,11 +260,40 @@ export function createKbRouter(repo: TodoRepo): Router {
 				source: KbSource;
 				sourceRef?: string;
 			}>;
-			// embed 内部按 10 条分片串行，按原序返回（每片条数已与上游对账，vectors[i] 必然对齐）
-			const vectors = await embed(
-				apiKey,
-				inputs.map((i) => i.content),
-			);
+			const auth = await authorizeAiCall(repo, userId, 'embed');
+			const started = Date.now();
+			let vectors: number[][];
+			try {
+				// embed 内部按 10 条分片串行，按原序返回
+				vectors = await embed(
+					auth.apiKey,
+					inputs.map((i) => i.content),
+				);
+				const est = estimateAiCostFromTexts(inputs.map((i) => i.content).join('\n'), '');
+				await recordAiUsage({
+					userId,
+					feature: 'embed',
+					model: process.env.AI_EMBED_MODEL ?? 'text-embedding-v4',
+					usedSharedKey: auth.usedSharedKey,
+					reservationId: auth.reservationId,
+					tokensIn: est.tokensIn,
+					tokensOut: 0,
+					latencyMs: Date.now() - started,
+					status: 'ok',
+				});
+			} catch (err) {
+				await recordAiUsage({
+					userId,
+					feature: 'embed',
+					model: process.env.AI_EMBED_MODEL ?? 'text-embedding-v4',
+					usedSharedKey: auth.usedSharedKey,
+					reservationId: auth.reservationId,
+					latencyMs: Date.now() - started,
+					status: 'failed',
+					errorCode: (err as { code?: string })?.code,
+				});
+				throw err;
+			}
 			const result = await kb.createBatch(
 				userId,
 				inputs.map((item, i) => toInsertInput(item, vectors[i] ?? null)),
@@ -220,16 +304,25 @@ export function createKbRouter(repo: TodoRepo): Router {
 		}
 	});
 
-	// DELETE /api/kb/items/:id —— 204；非本人/不存在 404
-	router.delete('/items/:id', async (req: Request, res: Response) => {
+	// DELETE /api/kb/items/:id —— 204；非本人/不存在/非法 UUID 404
+	router.delete('/items/:id', async (req: Request, res: Response, next) => {
 		if (!requireCloud(res)) return;
-		const userId = requestUserId(req);
-		const deleted = await kb.delete(userId, routeId(req));
-		if (!deleted) {
+		const id = routeId(req);
+		if (!UUID_RE.test(id)) {
 			res.status(404).json({ error: '这条知识不存在，或者不是你的' });
 			return;
 		}
-		res.status(204).end();
+		try {
+			const userId = requestUserId(req);
+			const deleted = await kb.delete(userId, id);
+			if (!deleted) {
+				res.status(404).json({ error: '这条知识不存在，或者不是你的' });
+				return;
+			}
+			res.status(204).end();
+		} catch (err) {
+			next(err);
+		}
 	});
 
 	return router;

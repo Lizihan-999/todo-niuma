@@ -29,8 +29,9 @@ function resolveDbPath(): string {
 }
 
 export interface Db {
-	tasks: Task[];
-	tags: Tag[];
+	tasks: (Task & { userId?: string })[];
+	tags: (Tag & { userId?: string })[];
+	users?: { id: string; username: string; passwordHash: string; createdAt: string }[];
 }
 
 /** 进程内共享的可变数据库对象，所有路由直接读写它。 */
@@ -39,7 +40,11 @@ export const db: Db = { tasks: [], tags: [] };
 function isValidDb(value: unknown): value is Db {
 	if (typeof value !== 'object' || value === null) return false;
 	const candidate = value as Partial<Db>;
-	return Array.isArray(candidate.tasks) && Array.isArray(candidate.tags);
+	return (
+		Array.isArray(candidate.tasks) &&
+		Array.isArray(candidate.tags) &&
+		(candidate.users === undefined || Array.isArray(candidate.users))
+	);
 }
 
 /** 单个任务的最小形状校验：运行时必需字段齐全且类型正确，否则视为畸形 */
@@ -104,6 +109,7 @@ function sanitizeDb(parsed: Db): {
  * 返回 true 表示需要立即把内存中的干净数据落盘（调用方应紧接着 saveDb）。
  */
 export function loadDb(): boolean {
+	db.users = [];
 	const dbPath = resolveDbPath();
 	let raw: string;
 	try {
@@ -132,8 +138,17 @@ export function loadDb(): boolean {
 			throw new Error('invalid db.json shape');
 		}
 		const { tasks, tags, droppedTasks, droppedTags } = sanitizeDb(parsed);
+		db.users = (parsed.users ?? []).filter(
+			(u) =>
+				u &&
+				typeof u.id === 'string' &&
+				typeof u.username === 'string' &&
+				typeof u.passwordHash === 'string' &&
+				typeof u.createdAt === 'string',
+		);
 		db.tasks = tasks;
 		db.tags = tags;
+		syncKnownIdsFromMemory(dbPath);
 		const dropped = droppedTasks + droppedTags;
 		if (dropped > 0) {
 			console.warn(
@@ -165,14 +180,119 @@ export function loadDb(): boolean {
 	}
 }
 
-/** 真正执行一次落盘：写临时文件后原子重命名覆盖。 */
+/** 进程内跟踪当前 dbPath 上本进程已知晓的实体 ID，用于多进程写盘时仅合并外部进程新增项而不复活本进程已删除项。 */
+let trackedDbPath = '';
+let knownTaskIds = new Set<string>();
+let knownTagIds = new Set<string>();
+let knownUserIds = new Set<string>();
+
+function syncKnownIdsFromMemory(dbPath: string): void {
+	trackedDbPath = dbPath;
+	knownTaskIds = new Set(db.tasks.map((t) => t.id));
+	knownTagIds = new Set(db.tags.map((t) => t.id));
+	knownUserIds = new Set((db.users ?? []).map((u) => u.id));
+}
+
+async function acquireFileLock(lockPath: string, timeoutMs = 4000): Promise<() => Promise<void>> {
+	const deadline = Date.now() + timeoutMs;
+	while (true) {
+		try {
+			const handle = await fs.promises.open(lockPath, 'wx');
+			await handle.writeFile(String(process.pid), 'utf8').catch(() => undefined);
+			await handle.close().catch(() => undefined);
+			return async () => {
+				await fs.promises.unlink(lockPath).catch(() => undefined);
+			};
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException).code;
+			if (code !== 'EEXIST' && code !== 'EPERM' && code !== 'EACCES') throw err;
+			try {
+				const st = await fs.promises.stat(lockPath);
+				if (Date.now() - st.mtimeMs > 5000) {
+					await fs.promises.unlink(lockPath).catch(() => undefined);
+					continue;
+				}
+			} catch {
+				// Lock already released
+			}
+			if (Date.now() >= deadline) {
+				return async () => undefined;
+			}
+			await new Promise((r) => setTimeout(r, 15));
+		}
+	}
+}
+
+/** 真正执行一次落盘：跨进程锁 + 合并异进程并发新增条目 + 独立 PID 临时文件原子替换。 */
 async function writeDb(): Promise<void> {
 	const dbPath = resolveDbPath();
-	// 目录随 dbPath 派生：默认 backend/data；被 TODO_DB_PATH 覆盖时（如 os.tmpdir()）自动指向其所在目录。
 	await fs.promises.mkdir(path.dirname(dbPath), { recursive: true });
-	const tmpPath = `${dbPath}.tmp`;
-	await fs.promises.writeFile(tmpPath, `${JSON.stringify(db, null, '\t')}\n`, 'utf8');
-	await fs.promises.rename(tmpPath, dbPath);
+	const release = await acquireFileLock(`${dbPath}.lock`);
+	try {
+		if (trackedDbPath !== dbPath) {
+			trackedDbPath = dbPath;
+			knownTaskIds = new Set();
+			knownTagIds = new Set();
+			knownUserIds = new Set();
+		}
+		try {
+			const rawDisk = (await fs.promises.readFile(dbPath, 'utf8')).replace(/^\uFEFF/, '');
+			const parsedDisk: unknown = JSON.parse(rawDisk);
+			if (isValidDb(parsedDisk)) {
+				const memTaskIds = new Set(db.tasks.map((t) => t.id));
+				for (const dt of parsedDisk.tasks) {
+					if (isValidTask(dt) && !memTaskIds.has(dt.id) && !knownTaskIds.has(dt.id)) {
+						db.tasks.push(dt as Task & { userId?: string });
+						memTaskIds.add(dt.id);
+					}
+				}
+				const memTagIds = new Set(db.tags.map((t) => t.id));
+				for (const dg of parsedDisk.tags) {
+					if (isValidTag(dg) && !memTagIds.has(dg.id) && !knownTagIds.has(dg.id)) {
+						db.tags.push(dg as Tag & { userId?: string });
+						memTagIds.add(dg.id);
+					}
+				}
+				if (Array.isArray(parsedDisk.users)) {
+					db.users = db.users ?? [];
+					const memUserIds = new Set(db.users.map((u) => u.id));
+					for (const du of parsedDisk.users) {
+						if (du && typeof du.id === 'string' && !memUserIds.has(du.id) && !knownUserIds.has(du.id)) {
+							db.users.push(du);
+							memUserIds.add(du.id);
+						}
+					}
+				}
+			}
+		} catch {
+			// Ignore missing or unreadable prior file during write merge
+		}
+
+		const tmpPath = `${dbPath}.tmp.${process.pid}.${Date.now()}`;
+		await fs.promises.writeFile(tmpPath, `${JSON.stringify(db, null, '\t')}\n`, 'utf8');
+		let renamed = false;
+		for (let attempt = 0; attempt < 5; attempt++) {
+			try {
+				await fs.promises.rename(tmpPath, dbPath);
+				renamed = true;
+				break;
+			} catch (err) {
+				const code = (err as NodeJS.ErrnoException).code;
+				if (attempt < 4 && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
+					await new Promise((r) => setTimeout(r, 15 * (attempt + 1)));
+					continue;
+				}
+				await fs.promises.unlink(tmpPath).catch(() => undefined);
+				throw err;
+			}
+		}
+		if (!renamed) {
+			await fs.promises.unlink(tmpPath).catch(() => undefined);
+		}
+		syncKnownIdsFromMemory(dbPath);
+	} finally {
+		await release();
+	}
 }
 
 /** 进程内 promise 链，串行化所有写操作，避免并发写互相覆盖。 */

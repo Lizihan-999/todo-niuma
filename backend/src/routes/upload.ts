@@ -1,14 +1,25 @@
-﻿import { createHash } from 'node:crypto';
-import { Router, type Request, type Response } from 'express';
-import multer from 'multer';
-import type { KbSource } from '@todo/shared';
-import { embed, chatVision } from '../ai/client.js';
-import { buildParseImagePrompt } from '../ai/prompts.js';
-import { extractJSON, parseDrafts } from '../ai/parse.js';
-import { getDatabaseUrl } from '../db.js';
-import { KbRepo, type KbInsertInput } from '../kb-repo.js';
-import { resolveUserKey } from './ai.js';
-import type { TodoRepo } from '../repo.js';
+import { createHash } from "node:crypto";
+import type { KbSource } from "@todo/shared";
+import {
+	type NextFunction,
+	type Request,
+	type Response,
+	Router,
+} from "express";
+import multer from "multer";
+import { chatVision, embed, getVisionModelOptions } from "../ai/client.js";
+import { extractJSON, parseDrafts } from "../ai/parse.js";
+import { buildParseImagePrompt } from "../ai/prompts.js";
+import {
+	authorizeAiCall,
+	estimateAiCostFromTexts,
+	recordAiUsage,
+} from "../ai/quota.js";
+import { getDatabaseUrl } from "../db.js";
+import { flagOff } from "../flags.js";
+import { type KbInsertInput, KbRepo } from "../kb-repo.js";
+import { assertContentAllowed } from "../middleware/content-security.js";
+import type { TodoRepo } from "../repo.js";
 
 /** KB 上传：单文件 20MB 限制 */
 const kbUpload = multer({
@@ -27,13 +38,69 @@ const KB_QUOTA_MAX = 500;
 
 /** 文本分块大小（字符数） */
 const CHUNK_SIZE = 1500;
+const MAX_DOCX_UNCOMPRESSED_BYTES = 25 * 1024 * 1024;
+
+function badRequest(message: string): Error {
+	return Object.assign(new Error(message), { status: 400 });
+}
+
+function detectImageMime(
+	buf: Buffer,
+): "image/jpeg" | "image/png" | "image/webp" | "image/gif" | null {
+	if (buf.length < 12) return null;
+	if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff)
+		return "image/jpeg";
+	if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)
+		return "image/png";
+	if (
+		buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+		buf.subarray(8, 12).toString("ascii") === "WEBP"
+	) {
+		return "image/webp";
+	}
+	const head6 = buf.subarray(0, 6).toString("ascii");
+	if (head6 === "GIF87a" || head6 === "GIF89a") return "image/gif";
+	return null;
+}
+
+/** 从 ZIP 中央目录 / 本地文件头保守统计未压缩体积，防止 DOCX 压缩炸弹 */
+function checkZipUncompressedLimit(
+	buf: Buffer,
+	maxBytes = MAX_DOCX_UNCOMPRESSED_BYTES,
+): void {
+	if (buf.length < 4 || buf.readUInt32LE(0) !== 0x04034b50) {
+		throw badRequest("不是有效的 DOCX 文件（签名校验失败）");
+	}
+	let total = 0;
+	let pos = 0;
+	while (pos + 30 <= buf.length) {
+		const sig = buf.readUInt32LE(pos);
+		if (sig !== 0x04034b50) break;
+		const compSize = buf.readUInt32LE(pos + 18);
+		const uncompSize = buf.readUInt32LE(pos + 22);
+		const nameLen = buf.readUInt16LE(pos + 26);
+		const extraLen = buf.readUInt16LE(pos + 28);
+		total += uncompSize;
+		if (total > maxBytes) {
+			throw badRequest("DOCX 解压后体积过大，超过安全上限");
+		}
+		const step = 30 + nameLen + extraLen + compSize;
+		if (step <= 30) break;
+		pos += step;
+	}
+}
+
+function isProbablyUtf8Text(buf: Buffer): boolean {
+	const sample = buf.subarray(0, 8192);
+	return !sample.includes(0);
+}
 
 function requestUserId(req: Request): string {
 	return (req as unknown as { userId: string }).userId;
 }
 
 function sha256Hex(text: string): string {
-	return createHash('sha256').update(text, 'utf8').digest('hex');
+	return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
 /** 将长文本按段落/句子边界分块 */
@@ -46,15 +113,13 @@ function chunkText(text: string, maxSize: number = CHUNK_SIZE): string[] {
 			chunks.push(remaining);
 			break;
 		}
-		// 尝试在 maxSize 范围内找最后一个换行或句号
 		let splitAt = -1;
 		const searchArea = remaining.slice(0, maxSize);
-		const lastNewline = searchArea.lastIndexOf('\n');
-		const lastPeriod = searchArea.lastIndexOf('\u3002');
-		const lastDot = searchArea.lastIndexOf('. ');
+		const lastNewline = searchArea.lastIndexOf("\n");
+		const lastPeriod = searchArea.lastIndexOf("\u3002");
+		const lastDot = searchArea.lastIndexOf(". ");
 		splitAt = Math.max(lastNewline, lastPeriod, lastDot);
 		if (splitAt < maxSize * 0.3) {
-			// 找不到好的分割点，硬切
 			splitAt = maxSize;
 		} else {
 			splitAt += 1;
@@ -65,7 +130,7 @@ function chunkText(text: string, maxSize: number = CHUNK_SIZE): string[] {
 	return chunks.filter((c) => c.length > 0);
 }
 
-/** 根据 MIME/扩展名判断文件类型并提取文本 */
+/** 根据魔数/扩展名校验文件类型并提取文本（图片识图严格走配额记账） */
 async function extractText(
 	buffer: Buffer,
 	mimetype: string,
@@ -73,159 +138,292 @@ async function extractText(
 	repo: TodoRepo,
 	userId: string,
 ): Promise<{ text: string; source: KbSource }> {
-	const ext = originalname.split('.').pop()?.toLowerCase() ?? '';
+	const ext = originalname.split(".").pop()?.toLowerCase() ?? "";
 
-	// PDF
-	if (mimetype === 'application/pdf' || ext === 'pdf') {
-		const { PDFParse } = await import('pdf-parse');
+	if (mimetype === "application/pdf" || ext === "pdf") {
+		if (buffer.subarray(0, 5).toString("ascii") !== "%PDF-") {
+			throw badRequest("不是有效的 PDF 文件");
+		}
+		const { PDFParse } = await import("pdf-parse");
 		const parser = new PDFParse({ data: new Uint8Array(buffer) });
 		try {
 			const result = await parser.getText();
-			return { text: result.text, source: 'pdf' };
+			return { text: result.text, source: "pdf" };
 		} finally {
 			await parser.destroy();
 		}
 	}
 
-	// DOCX
 	if (
-		mimetype === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
-		ext === 'docx'
+		mimetype ===
+			"application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+		ext === "docx"
 	) {
-		const mammoth = await import('mammoth');
+		checkZipUncompressedLimit(buffer);
+		const mammoth = await import("mammoth");
 		const result = await mammoth.extractRawText({ buffer });
-		return { text: result.value, source: 'note' };
+		return { text: result.value, source: "note" };
 	}
 
-	// 纯文本 / Markdown
-	if (ext === 'txt' || ext === 'md' || mimetype === 'text/plain' || mimetype === 'text/markdown') {
-		return { text: buffer.toString('utf-8'), source: 'note' };
-	}
-
-	// 图片：调用 AI vision 生成描述
 	if (
-		['jpg', 'jpeg', 'png', 'webp'].includes(ext) ||
-		mimetype.startsWith('image/')
+		ext === "txt" ||
+		ext === "md" ||
+		mimetype === "text/plain" ||
+		mimetype === "text/markdown"
 	) {
-		const mimeToUse = mimetype.startsWith('image/') ? mimetype : 'image/jpeg';
-		const base64 = buffer.toString('base64');
-		const dataUrl = `data:${mimeToUse};base64,${base64}`;
-		const apiKey = await resolveUserKey(repo, userId);
-		const raw = await chatVision(apiKey, dataUrl, buildParseImagePrompt());
-		const obj = extractJSON(raw);
-		const readText = typeof obj?.readText === 'string' ? obj.readText : '';
-		const reply = typeof obj?.reply === 'string' ? obj.reply : '';
-		const text = readText || reply || '（图片内容无法识别）';
-		return { text, source: 'image' };
+		if (!isProbablyUtf8Text(buffer)) {
+			throw badRequest("文本文件包含非法二进制内容");
+		}
+		return { text: buffer.toString("utf-8"), source: "note" };
 	}
 
-	throw Object.assign(new Error(`不支持的文件类型：${ext || mimetype}`), { status: 400 });
+	const detectedImgMime = detectImageMime(buffer);
+	if (detectedImgMime) {
+		const dataUrl = `data:${detectedImgMime};base64,${buffer.toString("base64")}`;
+		const promptText = buildParseImagePrompt();
+		const visionModel = getVisionModelOptions()[0] ?? "qwen-vl-plus";
+		const auth = await authorizeAiCall(repo, userId, "parse_image");
+		const started = Date.now();
+		let raw = "";
+		try {
+			raw = await chatVision(auth.apiKey, dataUrl, promptText, {
+				model: visionModel,
+			});
+			const est = estimateAiCostFromTexts(promptText, raw);
+			await recordAiUsage({
+				userId,
+				feature: "parse_image",
+				model: visionModel,
+				usedSharedKey: auth.usedSharedKey,
+				reservationId: auth.reservationId,
+				tokensIn: est.tokensIn + 1024,
+				tokensOut: est.tokensOut,
+				latencyMs: Date.now() - started,
+				status: "ok",
+			});
+		} catch (err) {
+			await recordAiUsage({
+				userId,
+				feature: "parse_image",
+				model: visionModel,
+				usedSharedKey: auth.usedSharedKey,
+				reservationId: auth.reservationId,
+				latencyMs: Date.now() - started,
+				status: "failed",
+				errorCode: (err as { code?: string })?.code,
+			});
+			throw err;
+		}
+		const obj = extractJSON(raw);
+		const readText = typeof obj?.readText === "string" ? obj.readText : "";
+		const reply = typeof obj?.reply === "string" ? obj.reply : "";
+		const text = readText || reply || "（图片内容无法识别）";
+		return { text, source: "image" };
+	}
+
+	throw badRequest(
+		`不支持的文件类型或文件内容与扩展名不符：${ext || mimetype}`,
+	);
 }
 
-export function createUploadRouter(repo: TodoRepo): Router {
+export function createUploadRouter(
+	repo: TodoRepo,
+	checkContent: typeof assertContentAllowed = assertContentAllowed,
+): Router {
 	const router = Router();
 	const kb = new KbRepo();
 
-	// POST /api/kb/upload —— 文件上传到知识库
-	router.post('/kb/upload', kbUpload.single('file'), async (req: Request, res: Response, next) => {
-		try {
+	// POST /api/kb/upload —— 先检验开关与云库，再进 multer 解析，避免白白缓冲 20MB
+	router.post(
+		"/kb/upload",
+		(_req: Request, res: Response, next: NextFunction) => {
+			if (flagOff("KB_UPLOAD")) {
+				res
+					.status(503)
+					.json({ error: "知识库文件上传暂未开放（KB_UPLOAD=off）" });
+				return;
+			}
 			if (!getDatabaseUrl()) {
-				res.status(503).json({ error: '知识库是云端功能，服务端还没连上云库' });
+				res.status(503).json({ error: "知识库是云端功能，服务端还没连上云库" });
 				return;
 			}
+			next();
+		},
+		kbUpload.single("file"),
+		async (req: Request, res: Response, next) => {
+			try {
+				const file = req.file;
+				if (!file) {
+					res.status(400).json({ error: "请上传文件（字段名 file）" });
+					return;
+				}
 
-			const file = req.file;
-			if (!file) {
-				res.status(400).json({ error: '请上传文件（字段名 file）' });
-				return;
-			}
+				const userId = requestUserId(req);
+				const existing = await kb.count(userId);
+				if (existing >= KB_QUOTA_MAX) {
+					res.status(400).json({
+						error: `知识库满了（上限 ${KB_QUOTA_MAX} 条），先删点旧的再塞`,
+					});
+					return;
+				}
 
-			const userId = requestUserId(req);
+				const { text, source } = await extractText(
+					file.buffer,
+					file.mimetype,
+					file.originalname,
+					repo,
+					userId,
+				);
 
-			// 配额检查
-			const existing = await kb.count(userId);
-			if (existing >= KB_QUOTA_MAX) {
-				res.status(400).json({
-					error: `知识库满了（上限 ${KB_QUOTA_MAX} 条），先删点旧的再塞`,
+				if (!text.trim()) {
+					res.status(400).json({ error: "文件中没有提取到有效文本" });
+					return;
+				}
+
+				const chunks = chunkText(text.trim());
+				const title = file.originalname.replace(/\.[^.]+$/, "");
+
+				if (existing + chunks.length > KB_QUOTA_MAX) {
+					res.status(400).json({
+						error: `知识库容量不足：已有 ${existing} 条，文件拆分为 ${chunks.length} 块，超出上限 ${KB_QUOTA_MAX}`,
+					});
+					return;
+				}
+
+				await checkContent(req, [title, text]);
+
+				const est = estimateAiCostFromTexts(chunks.join("\n"), "");
+				const auth = await authorizeAiCall(repo, userId, "embed", {
+					estimatedTokensIn: est.tokensIn,
 				});
+				const started = Date.now();
+				let vectors: number[][];
+				try {
+					vectors = await embed(auth.apiKey, chunks);
+					await recordAiUsage({
+						userId,
+						feature: "embed",
+						model: process.env.AI_EMBED_MODEL ?? "text-embedding-v4",
+						usedSharedKey: auth.usedSharedKey,
+						reservationId: auth.reservationId,
+						tokensIn: est.tokensIn,
+						tokensOut: 0,
+						latencyMs: Date.now() - started,
+						status: "ok",
+					});
+				} catch (err) {
+					await recordAiUsage({
+						userId,
+						feature: "embed",
+						model: process.env.AI_EMBED_MODEL ?? "text-embedding-v4",
+						usedSharedKey: auth.usedSharedKey,
+						reservationId: auth.reservationId,
+						latencyMs: Date.now() - started,
+						status: "failed",
+						errorCode: (err as { code?: string })?.code,
+					});
+					throw err;
+				}
+				const inputs: KbInsertInput[] = chunks.map((chunk, i) => ({
+					title:
+						chunks.length === 1
+							? title
+							: `${title} (${i + 1}/${chunks.length})`,
+					content: chunk,
+					source,
+					sourceRef: file.originalname,
+					contentHash: sha256Hex(chunk),
+					embedding: vectors[i] ?? null,
+				}));
+
+				const result = await kb.createBatch(userId, inputs);
+				res.status(201).json(result);
+			} catch (err) {
+				next(err);
+			}
+		},
+	);
+
+	// POST /api/ai/parse-image-upload —— 图片上传识别（校验开关 + 魔数）
+	router.post(
+		"/ai/parse-image-upload",
+		(_req: Request, res: Response, next: NextFunction) => {
+			if (flagOff("AI_IMAGE_PARSE")) {
+				res
+					.status(503)
+					.json({ error: "识图拆解功能暂未开放（AI_IMAGE_PARSE=off）" });
 				return;
 			}
+			next();
+		},
+		imageUpload.single("image"),
+		async (req: Request, res: Response, next) => {
+			try {
+				const file = req.file;
+				if (!file) {
+					res.status(400).json({ error: "请上传图片（字段名 image）" });
+					return;
+				}
+				const detectedMime = detectImageMime(file.buffer);
+				if (!detectedMime) {
+					res
+						.status(400)
+						.json({ error: "仅支持真实 JPEG / PNG / WebP / GIF 图片文件" });
+					return;
+				}
 
-			// 提取文本
-			const { text, source } = await extractText(
-				file.buffer,
-				file.mimetype,
-				file.originalname,
-				repo,
-				userId,
-			);
+				const userId = requestUserId(req);
+				const dataUrl = `data:${detectedMime};base64,${file.buffer.toString("base64")}`;
+				const visionModel = getVisionModelOptions()[0] ?? "qwen-vl-plus";
+				const promptText = buildParseImagePrompt();
+				const auth = await authorizeAiCall(repo, userId, "parse_image");
+				const started = Date.now();
+				let raw = "";
+				try {
+					raw = await chatVision(auth.apiKey, dataUrl, promptText, {
+						model: visionModel,
+					});
+					const est = estimateAiCostFromTexts(promptText, raw);
+					await recordAiUsage({
+						userId,
+						feature: "parse_image",
+						model: visionModel,
+						usedSharedKey: auth.usedSharedKey,
+						reservationId: auth.reservationId,
+						tokensIn: est.tokensIn + 1024,
+						tokensOut: est.tokensOut,
+						latencyMs: Date.now() - started,
+						status: "ok",
+					});
+				} catch (err) {
+					await recordAiUsage({
+						userId,
+						feature: "parse_image",
+						model: visionModel,
+						usedSharedKey: auth.usedSharedKey,
+						reservationId: auth.reservationId,
+						latencyMs: Date.now() - started,
+						status: "failed",
+						errorCode: (err as { code?: string })?.code,
+					});
+					throw err;
+				}
+				const { items, dropped, readText } = parseDrafts(raw);
+				const obj = extractJSON(raw);
+				const reply = typeof obj?.reply === "string" ? obj.reply : "";
 
-			if (!text.trim()) {
-				res.status(400).json({ error: '文件中没有提取到有效文本' });
-				return;
-			}
-
-			// 分块
-			const chunks = chunkText(text.trim());
-			const title = file.originalname.replace(/\.[^.]+$/, '');
-
-			// 配额：现有 + 新增块数 <= 500
-			if (existing + chunks.length > KB_QUOTA_MAX) {
-				res.status(400).json({
-					error: `知识库容量不足：已有 ${existing} 条，文件拆分为 ${chunks.length} 块，超出上限 ${KB_QUOTA_MAX}`,
+				res.json({
+					items,
+					reply,
+					dropped,
+					aiGenerated: true,
+					...(readText ? { readText } : {}),
 				});
-				return;
+			} catch (err) {
+				next(err);
 			}
-
-			// 向量化 + 入库
-			const apiKey = await resolveUserKey(repo, userId);
-			const vectors = await embed(apiKey, chunks);
-			const inputs: KbInsertInput[] = chunks.map((chunk, i) => ({
-				title: chunks.length === 1 ? title : `${title} (${i + 1}/${chunks.length})`,
-				content: chunk,
-				source,
-				sourceRef: file.originalname,
-				contentHash: sha256Hex(chunk),
-				embedding: vectors[i] ?? null,
-			}));
-
-			const result = await kb.createBatch(userId, inputs);
-			res.status(201).json(result);
-		} catch (err) {
-			next(err);
-		}
-	});
-
-	// POST /api/ai/parse-image-upload —— 图片上传识别（multipart 版本，与 JSON body 版 parse-image 等效）
-	router.post('/ai/parse-image-upload', imageUpload.single('image'), async (req: Request, res: Response, next) => {
-		try {
-			const file = req.file;
-			if (!file) {
-				res.status(400).json({ error: '请上传图片（字段名 image）' });
-				return;
-			}
-
-			const userId = requestUserId(req);
-			const mimeToUse = file.mimetype.startsWith('image/') ? file.mimetype : 'image/jpeg';
-			const base64 = file.buffer.toString('base64');
-			const dataUrl = `data:${mimeToUse};base64,${base64}`;
-
-			const apiKey = await resolveUserKey(repo, userId);
-			const raw = await chatVision(apiKey, dataUrl, buildParseImagePrompt());
-			const { items, dropped, readText } = parseDrafts(raw);
-			const obj = extractJSON(raw);
-			const reply = typeof obj?.reply === 'string' ? obj.reply : '';
-
-			res.json({
-				items,
-				reply,
-				dropped,
-				...(readText ? { readText } : {}),
-			});
-		} catch (err) {
-			next(err);
-		}
-	});
+		},
+	);
 
 	return router;
 }
