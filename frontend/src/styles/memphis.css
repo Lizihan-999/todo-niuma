@@ -13,8 +13,8 @@
 	--paper: #fff8e1;
 	--card-bg: #fffdf5;
 	--shadow-hard: 6px 6px 0 var(--ink);
-	--font-display: 'ZCOOL KuaiLe', 'Bungee', 'Comic Sans MS', 'Microsoft YaHei', cursive;
-	--font-body: 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+	--font-display: "ZCOOL KuaiLe", "Bungee", "Comic Sans MS", "Microsoft YaHei", cursive;
+	--font-body: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
 * {
@@ -467,7 +467,7 @@ textarea.input {
 	cursor: default;
 }
 
-.chip input[type='checkbox'] {
+.chip input[type="checkbox"] {
 	position: absolute;
 	opacity: 0;
 	pointer-events: none;
@@ -1375,7 +1375,9 @@ textarea.input {
 	border-radius: 16px 6px 16px 6px;
 	box-shadow: 3px 3px 0 var(--ink);
 	cursor: pointer;
-	transition: transform 0.12s ease, box-shadow 0.12s ease;
+	transition:
+		transform 0.12s ease,
+		box-shadow 0.12s ease;
 }
 
 .user-chip:hover {
@@ -1694,7 +1696,9 @@ textarea.input {
 /* 被拦截操作/收到 402 时引导卡抖动高亮，视线引到钥匙输入处 */
 .ai-keyguide.flash {
 	animation: ai-keyguide-shake 0.6s ease;
-	box-shadow: 0 0 0 4px var(--pink), 4px 4px 0 var(--ink);
+	box-shadow:
+		0 0 0 4px var(--pink),
+		4px 4px 0 var(--ink);
 }
 
 @keyframes ai-keyguide-shake {
@@ -2121,7 +2125,9 @@ textarea.input {
 	border: 2.5px solid var(--ink);
 	border-radius: 8px 3px 8px 3px;
 	box-shadow: 2.5px 2.5px 0 var(--ink);
-	transition: transform 0.12s ease, box-shadow 0.12s ease;
+	transition:
+		transform 0.12s ease,
+		box-shadow 0.12s ease;
 }
 
 .chat-session-item:hover {
@@ -2264,8 +2270,13 @@ textarea.input {
 }
 
 @keyframes blink-cursor {
-	0%, 100% { opacity: 1; }
-	50% { opacity: 0; }
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0;
+	}
 }
 
 /* 工具进度 */
@@ -2292,8 +2303,12 @@ textarea.input {
 }
 
 @keyframes spin-tool {
-	from { transform: rotate(0deg); }
-	to { transform: rotate(360deg); }
+	from {
+		transform: rotate(0deg);
+	}
+	to {
+		transform: rotate(360deg);
+	}
 }
 
 .chat-tool-brief {
@@ -2372,8 +2387,12 @@ textarea.input {
 	font-size: 13px;
 }
 
-.chat-trace-item.ok .chat-trace-status { color: var(--green); }
-.chat-trace-item.fail .chat-trace-status { color: var(--red); }
+.chat-trace-item.ok .chat-trace-status {
+	color: var(--green);
+}
+.chat-trace-item.fail .chat-trace-status {
+	color: var(--red);
+}
 
 .chat-trace-brief {
 	opacity: 0.7;
@@ -2436,6 +2455,12 @@ textarea.input {
 .chat-input-foot {
 	display: flex;
 	justify-content: flex-end;
+	align-items: center;
+	gap: 8px;
+}
+
+.chat-plan-button {
+	margin-right: auto;
 }
 
 .chat-count {
@@ -2703,7 +2728,6 @@ textarea.input {
 	color: var(--ink);
 	opacity: 0.85;
 }
-
 
 /* ============ C10-2：军师记住了啥（记忆管理区块） ============ */
 

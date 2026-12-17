@@ -24,7 +24,8 @@ async function decode(file: File): Promise<HTMLImageElement> {
 		img.src = url;
 		await new Promise<void>((resolve, reject) => {
 			img.onload = () => resolve();
-			img.onerror = () => reject(new Error('这张图牛马看不懂（浏览器解码失败），换张 JPEG/PNG 吧'));
+			img.onerror = () =>
+				reject(new Error('这张图牛马看不懂（浏览器解码失败），换张 JPEG/PNG 吧'));
 		});
 		// onload 后尺寸才可靠
 		return img;

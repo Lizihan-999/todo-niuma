@@ -523,6 +523,9 @@ async function handleSubmitDrafts(): Promise<void> {
 					活太多（&gt;60 条），军师只排了最要紧的前 60 条 🧮
 				</p>
 				<ol v-if="ranking.length" class="rank-list">
+					<li class="rank-card">
+						<p class="rank-reason">🏷️ AI 生成内容 · 请核实后采纳</p>
+					</li>
 					<li v-for="(entry, idx) in ranking" :key="entry.id" class="rank-card">
 						<span class="rank-no">{{ idx + 1 }}</span>
 						<div class="rank-body">
@@ -546,6 +549,7 @@ async function handleSubmitDrafts(): Promise<void> {
 				<hr class="dashed-sep" />
 				<div class="ai-draft-head">
 					<h3 class="section-title">军师拆出的活（{{ drafts.length }}）</h3>
+					<span class="badge">AI 生成内容 · 请核实</span>
 				</div>
 				<p v-if="reply" class="ai-reply">💬 {{ reply }}</p>
 				<p v-if="dropped > 0" class="ai-dropped">⚠️ 另有 {{ dropped }} 条军师没看懂，已丢弃</p>

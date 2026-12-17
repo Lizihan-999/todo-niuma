@@ -1,0 +1,60 @@
+{
+  "pages": [
+    {
+      "path": "pages/index/index",
+      "style": { "navigationBarTitleText": "牛马待办" }
+    },
+    {
+      "path": "pages/ai/index",
+      "style": { "navigationBarTitleText": "AI 军师" }
+    },
+    {
+      "path": "pages/kb/index",
+      "style": { "navigationBarTitleText": "知识库" }
+    },
+    {
+      "path": "pages/mine/index",
+      "style": { "navigationBarTitleText": "我的" }
+    }
+  ],
+  "subPackages": [
+    {
+      "root": "subpkg-chat",
+      "pages": [
+        { "path": "index", "style": { "navigationBarTitleText": "AI 助手" } },
+        { "path": "session", "style": { "navigationBarTitleText": "对话" } }
+      ]
+    },
+    {
+      "root": "subpkg-settings",
+      "pages": [
+        { "path": "profile", "style": { "navigationBarTitleText": "个人设置" } },
+        { "path": "apikey", "style": { "navigationBarTitleText": "API Key" } }
+      ]
+    }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "牛马待办",
+    "navigationBarBackgroundColor": "#FFFFFF",
+    "backgroundColor": "#F5F5F5"
+  },
+  "tabBar": {
+    "color": "#999999",
+    "selectedColor": "#FF6B35",
+    "borderStyle": "black",
+    "backgroundColor": "#FFFFFF",
+    "list": [
+      { "pagePath": "pages/index/index", "text": "待办", "iconPath": "static/tab-todo.png", "selectedIconPath": "static/tab-todo-active.png" },
+      { "pagePath": "pages/ai/index", "text": "军师", "iconPath": "static/tab-ai.png", "selectedIconPath": "static/tab-ai-active.png" },
+      { "pagePath": "pages/kb/index", "text": "知识库", "iconPath": "static/tab-kb.png", "selectedIconPath": "static/tab-kb-active.png" },
+      { "pagePath": "pages/mine/index", "text": "我的", "iconPath": "static/tab-mine.png", "selectedIconPath": "static/tab-mine-active.png" }
+    ]
+  },
+  "preloadRule": {
+    "pages/index/index": {
+      "network": "wifi",
+      "packages": ["subpkg-chat"]
+    }
+  }
+}

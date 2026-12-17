@@ -2,37 +2,47 @@ import { hybridSearch } from './hybrid.js';
 import { getDatabaseUrl } from '../db.js';
 import type { KbRepo } from '../kb-repo.js';
 import { flagOff } from '../flags.js';
-
-/** 三期 RAG：主人知识库上下文注入。任何失败静默降级为空串，绝不阻断主功能。 */
-/** 四期阶段 2：检索内核切混合管线（向量+关键词 → RRF → 重排），对外签名与输出字符串格式逐字节不变。 */
+import { formatKnowledgeContext } from './rag-context.js';
+import { isAiKeyRequiredError, resolveRagProviderMode } from './rag-policy.js';
+import { routeAndRewriteQuery } from './rag-router.js';
 
 /** 检索条数上限 */
 const RAG_TOP_K = 4;
 
-/** 每条参考截断长度（字符） */
-const RAG_ITEM_MAX_CHARS = 300;
+export interface FetchRelevantContextOpts {
+	mode?: 'chat' | 'plan' | 'parse_text' | 'rank';
+	live?: boolean;
+	send?: boolean;
+}
 
 /**
  * 拉取与 query 相关的知识库上下文（拼成提示词知识段）。
- * - AI_RAG=off 直接返回 ''（逃生门）
- * - 无云库连接串直接返回 ''（本地 JsonRepo 模式不白跑上游 embed）
- * - 空知识库（条目数为 0）直接返回 ''（省一次上游 embed：最坏 +10s 延迟与额度浪费）
- * - 检索走 hybridSearch（混合 → 纯向量 → 纯 ILIKE → [] 逐级降级，全程不抛）；无命中 → ''
- * - 其余任何异常 → ''（整体 try/catch，静默降级，语义与三期一致）
+ * - AI_RAG=off 直接返回 ''
+ * - strictLive 缺密钥时立即抛出 402 AI_KEY_REQUIRED（绝不静默吞掉）
+ * - 始终透传原始 rawQuery 给 formatKnowledgeContext(hits, rawQuery) 以保留所有原始词面 n-gram
  */
 export async function fetchRelevantContext(
 	kb: KbRepo,
 	apiKey: string,
 	userId: string,
 	query: string,
+	opts?: FetchRelevantContextOpts,
 ): Promise<string> {
 	if (flagOff('AI_RAG')) return '';
-	if (!getDatabaseUrl()) return '';
 	const q = query.trim();
 	if (q === '') return '';
 
-	// 空库短路：条目数为 0 时无检索可能，直接省掉上游 embed；
-	// count 查询失败也静默返回 ''（保持既有全失败静默降级语义）
+	const policy = resolveRagProviderMode({
+		live: opts?.live,
+		send: opts?.send,
+		apiKey,
+	});
+	if (!getDatabaseUrl()) return '';
+
+	const mode = opts?.mode ?? 'chat';
+	const rewritten = routeAndRewriteQuery(q, { mode });
+	if (!rewritten.shouldRetrieveKb) return '';
+
 	try {
 		if ((await kb.count(userId)) === 0) return '';
 	} catch {
@@ -40,16 +50,24 @@ export async function fetchRelevantContext(
 	}
 
 	try {
-		const hits = await hybridSearch('kb', { apiKey, userId, query: q }, RAG_TOP_K);
+		const hits = await hybridSearch(
+			'kb',
+			{
+				apiKey,
+				userId,
+				query: q,
+				live: opts?.live,
+				send: opts?.send,
+				mode,
+			},
+			RAG_TOP_K,
+		);
 		if (hits.length === 0) return '';
 
-		const lines = hits.map((h) => {
-			const body =
-				h.title && h.title.trim() !== '' ? `${h.title.trim()}：${h.content}` : h.content;
-			return body.length > RAG_ITEM_MAX_CHARS ? body.slice(0, RAG_ITEM_MAX_CHARS) : body;
-		});
-		return `【主人知识库参考】（仅供背景，不得编造）\n${lines.map((l) => `- ${l}`).join('\n')}`;
-	} catch {
+		// 强制透传原始 rawQuery，绝不用改写后缩窄的 canonicalQuery 替代
+		return formatKnowledgeContext(hits, q);
+	} catch (err) {
+		if (policy.strictLive && isAiKeyRequiredError(err)) throw err;
 		return '';
 	}
 }

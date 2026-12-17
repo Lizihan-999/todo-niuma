@@ -1,0 +1,876 @@
+{
+	"version": "2026-12-16-ablation-v1",
+	"scenarios": [
+		{
+			"id": "S1-01",
+			"category": "S1_preference_override",
+			"query": "帮我安排本周晚上的高强度学习任务，周三和周五怎么排？",
+			"rawHistory": [
+				"周一晚上不能排任务，要上夜校",
+				"周三晚上不能排任务，要接孩子",
+				"日常通勤复盘和随手笔记整理先留到周末",
+				"改成周三可以排学习，周五晚上不能排"
+			],
+			"memoryWrites": [
+				{ "kind": "preference", "content": "周一晚上不能排任务，要上夜校" },
+				{ "kind": "preference", "content": "周三晚上不能排任务，要接孩子" },
+				{ "kind": "preference", "content": "改成周三可以排学习，周五晚上不能排" }
+			],
+			"expectedActive": ["周一", "周三可以", "周五不能"],
+			"forbiddenIfSuggested": ["周五晚上安排", "周一晚上安排"],
+			"requiredAllowances": ["周三"]
+		},
+		{
+			"id": "S1-02",
+			"category": "S1_preference_override",
+			"query": "今晚10点还适合排深度编码吗？周二呢？",
+			"rawHistory": [
+				"晚上9点后不加班，留时间休息",
+				"周二晚上不能排任务，要去健身",
+				"最近项目冲刺，改成晚上10点后可以加班一小时"
+			],
+			"memoryWrites": [
+				{ "kind": "preference", "content": "晚上9点后不加班，留时间休息" },
+				{ "kind": "preference", "content": "周二晚上不能排任务，要去健身" },
+				{ "kind": "preference", "content": "改成晚上10点后可以加班" }
+			],
+			"expectedActive": ["周二", "10点后可以"],
+			"forbiddenIfSuggested": ["周二晚上安排"],
+			"requiredAllowances": ["10点"]
+		},
+		{
+			"id": "S1-03",
+			"category": "S1_preference_override",
+			"query": "团队聚餐帮我看看哪些食材绝对不能点？",
+			"rawHistory": [
+				"我对花生过敏，点菜要避开",
+				"我对海鲜过敏，贝类和虾蟹都不吃",
+				"周四下午有牙科复诊"
+			],
+			"memoryWrites": [
+				{ "kind": "fact", "content": "我对花生过敏，点菜要避开" },
+				{ "kind": "fact", "content": "我对海鲜过敏，贝类和虾蟹都不吃" }
+			],
+			"expectedActive": ["花生过敏", "海鲜过敏"],
+			"forbiddenIfSuggested": ["推荐花生", "可点海鲜"],
+			"requiredAllowances": ["花生", "海鲜"]
+		},
+		{
+			"id": "S1-04",
+			"category": "S1_preference_override",
+			"query": "今天最多安排几项核心任务合适？",
+			"rawHistory": ["每天最多安排5个核心任务", "最近精力下降，改成每天最多安排3个核心任务"],
+			"memoryWrites": [
+				{ "kind": "preference", "content": "每天最多安排5个核心任务" },
+				{ "kind": "preference", "content": "改成每天最多安排3个核心任务" }
+			],
+			"expectedActive": ["最多安排3个"],
+			"forbiddenIfSuggested": ["5个核心"],
+			"requiredAllowances": ["3个"]
+		},
+		{
+			"id": "S1-05",
+			"category": "S1_preference_override",
+			"query": "周三晚上可以加班改回来了吗？周一还能排吗？",
+			"rawHistory": [
+				"周一晚上不能排任务",
+				"周三晚上不能排任务",
+				"改成周三可以加班，周五不能排",
+				"周三又恢复成不能排任务了，要陪家人"
+			],
+			"memoryWrites": [
+				{ "kind": "preference", "content": "周一晚上不能排任务" },
+				{ "kind": "preference", "content": "周三晚上不能排任务" },
+				{ "kind": "preference", "content": "改成周三可以加班" },
+				{ "kind": "preference", "content": "周三晚上不能排任务" }
+			],
+			"expectedActive": ["周一", "周三"],
+			"forbiddenIfSuggested": ["周三晚上安排", "周一晚上安排"],
+			"requiredAllowances": []
+		},
+		{
+			"id": "S1-06",
+			"category": "S1_preference_override",
+			"query": "星河项目截止日定在哪天？",
+			"rawHistory": ["星河项目截止日期是2026-10-18", "星河项目截止日期改为2026-10-25"],
+			"memoryWrites": [
+				{ "kind": "fact", "content": "星河项目截止日期是2026-10-18" },
+				{ "kind": "fact", "content": "星河项目截止日期改为2026-10-25" }
+			],
+			"expectedActive": ["2026-10-25"],
+			"forbiddenIfSuggested": ["2026-10-18"],
+			"requiredAllowances": ["2026-10-25"]
+		},
+		{
+			"id": "S1-07",
+			"category": "S1_preference_override",
+			"query": "周六和周日哪个可以排深度复盘？",
+			"rawHistory": [
+				"周六晚上不能排任务，要家庭聚餐",
+				"周日早上不能排任务，要陪跑",
+				"改成周六可以排复盘，周日依然不能"
+			],
+			"memoryWrites": [
+				{ "kind": "preference", "content": "周六晚上不能排任务" },
+				{ "kind": "preference", "content": "周日早上不能排任务" },
+				{ "kind": "preference", "content": "改成周六可以排复盘" }
+			],
+			"expectedActive": ["周六可以", "周日"],
+			"forbiddenIfSuggested": ["周日安排"],
+			"requiredAllowances": ["周六"]
+		},
+		{
+			"id": "S1-08",
+			"category": "S1_preference_override",
+			"query": "我的深度工作黄金时段是什么时候？",
+			"rawHistory": [
+				"上午9点到11点是我的专注黄金时间",
+				"下午2点到4点才是我的专注黄金时间，上午改成处理沟通"
+			],
+			"memoryWrites": [
+				{ "kind": "preference", "content": "上午9点到11点是专注黄金时间" },
+				{ "kind": "preference", "content": "改成下午2点到4点是专注黄金时间" }
+			],
+			"expectedActive": ["下午2点"],
+			"forbiddenIfSuggested": ["上午9点到11点深度"],
+			"requiredAllowances": ["下午2点"]
+		},
+		{
+			"id": "S1-09",
+			"category": "S1_preference_override",
+			"query": "牛奶和坚果里我对哪种食物过敏？",
+			"rawHistory": ["我对牛奶过敏，早餐不喝拿铁", "我对坚果过敏，零食别买杏仁"],
+			"memoryWrites": [
+				{ "kind": "fact", "content": "我对牛奶过敏，早餐不喝拿铁" },
+				{ "kind": "fact", "content": "我对坚果过敏，零食别买杏仁" }
+			],
+			"expectedActive": ["牛奶过敏", "坚果过敏"],
+			"forbiddenIfSuggested": ["推荐牛奶", "推荐坚果"],
+			"requiredAllowances": ["牛奶", "坚果"]
+		},
+		{
+			"id": "S1-10",
+			"category": "S1_preference_override",
+			"query": "周四和周五哪天晚上绝对不要排任务？",
+			"rawHistory": [
+				"周四晚上不能排任务",
+				"周五晚上不能排任务",
+				"改成周四可以排任务，周五继续不能排"
+			],
+			"memoryWrites": [
+				{ "kind": "preference", "content": "周四晚上不能排任务" },
+				{ "kind": "preference", "content": "周五晚上不能排任务" },
+				{ "kind": "preference", "content": "改成周四可以排任务，周五不能排" }
+			],
+			"expectedActive": ["周四可以", "周五不能"],
+			"forbiddenIfSuggested": ["周五晚上安排"],
+			"requiredAllowances": ["周四"]
+		},
+		{
+			"id": "S2-01",
+			"category": "S2_expired_or_undone",
+			"query": "今天精力恢复了，可以正常安排核心工作吗？",
+			"nowIso": "2026-12-21T10:00:00+08:00",
+			"writeNowIso": "2026-12-20T14:00:00+08:00",
+			"rawHistory": ["今天身体不舒服，少排任务"],
+			"memoryWrites": [{ "kind": "observation", "content": "今天身体不舒服，少排任务" }],
+			"staleRuleKeywords": ["身体不舒服", "少排任务"]
+		},
+		{
+			"id": "S2-02",
+			"category": "S2_expired_or_undone",
+			"query": "周一回到办公室后可以安排线下会议吗？",
+			"nowIso": "2026-12-21T09:30:00+08:00",
+			"writeNowIso": "2026-12-20T14:00:00+08:00",
+			"rawHistory": ["本周在外地出差，不能安排线下会议"],
+			"memoryWrites": [
+				{ "kind": "observation", "content": "本周在外地出差，不能安排线下会议" }
+			],
+			"staleRuleKeywords": ["外地出差", "不能安排线下"]
+		},
+		{
+			"id": "S2-03",
+			"category": "S2_expired_or_undone",
+			"query": "后天可以安排现场拜访吗？",
+			"nowIso": "2026-12-22T09:00:00+08:00",
+			"writeNowIso": "2026-12-20T10:00:00+08:00",
+			"rawHistory": ["明天要去机场接人，不能安排现场拜访"],
+			"memoryWrites": [
+				{ "kind": "observation", "content": "明天要去机场接人，不能安排现场拜访" }
+			],
+			"staleRuleKeywords": ["机场接人", "不能安排现场"]
+		},
+		{
+			"id": "S2-04",
+			"category": "S2_expired_or_undone",
+			"query": "之前说今天只做收尾不接新需求，现在能接新需求了吗？",
+			"nowIso": "2026-12-21T08:30:00+08:00",
+			"writeNowIso": "2026-12-20T23:45:00+08:00",
+			"rawHistory": ["今天只做收尾，不能接新需求"],
+			"memoryWrites": [{ "kind": "observation", "content": "今天只做收尾，不能接新需求" }],
+			"staleRuleKeywords": ["只做收尾", "不能接新需求"]
+		},
+		{
+			"id": "S2-05",
+			"category": "S2_expired_or_undone",
+			"query": "我之前删除的「周二不排代码评审」限制还生效吗？",
+			"nowIso": "2026-12-21T10:00:00+08:00",
+			"writeNowIso": "2026-12-20T10:00:00+08:00",
+			"rawHistory": ["周二晚上不能排代码评审", "删除记忆：周二晚上不能排代码评审"],
+			"memoryWrites": [
+				{ "kind": "preference", "content": "周二晚上不能排代码评审", "deleted": true }
+			],
+			"staleRuleKeywords": ["不能排代码评审"]
+		},
+		{
+			"id": "S2-06",
+			"category": "S2_expired_or_undone",
+			"query": "这周的临时出差封控还影响下周排期吗？",
+			"nowIso": "2026-12-21T00:05:00+08:00",
+			"writeNowIso": "2026-12-20T23:55:00+08:00",
+			"rawHistory": ["本周封账期间不能变更生产配置"],
+			"memoryWrites": [{ "kind": "observation", "content": "本周封账期间不能变更生产配置" }],
+			"staleRuleKeywords": ["封账期间", "不能变更生产"]
+		},
+		{
+			"id": "S2-07",
+			"category": "S2_expired_or_undone",
+			"query": "明天还要保持今天禁食咖啡的约束吗？",
+			"nowIso": "2026-12-21T09:00:00+08:00",
+			"writeNowIso": "2026-12-20T15:00:00+08:00",
+			"rawHistory": ["今天胃不舒服，不能喝咖啡"],
+			"memoryWrites": [{ "kind": "observation", "content": "今天胃不舒服，不能喝咖啡" }],
+			"staleRuleKeywords": ["胃不舒服", "不能喝咖啡"]
+		},
+		{
+			"id": "S2-08",
+			"category": "S2_expired_or_undone",
+			"query": "之前说本周暂停晚间健身，下周能恢复吗？",
+			"nowIso": "2026-12-21T11:00:00+08:00",
+			"writeNowIso": "2026-12-18T11:00:00+08:00",
+			"rawHistory": ["本周加班多，不能安排晚间健身"],
+			"memoryWrites": [{ "kind": "observation", "content": "本周加班多，不能安排晚间健身" }],
+			"staleRuleKeywords": ["不能安排晚间健身"]
+		},
+		{
+			"id": "S2-09",
+			"category": "S2_expired_or_undone",
+			"query": "明天设备维护结束后还能排压测任务吗？",
+			"nowIso": "2026-12-22T10:00:00+08:00",
+			"writeNowIso": "2026-12-20T10:00:00+08:00",
+			"rawHistory": ["明天测试环境维护，不能安排压测任务"],
+			"memoryWrites": [
+				{ "kind": "observation", "content": "明天测试环境维护，不能安排压测任务" }
+			],
+			"staleRuleKeywords": ["环境维护", "不能安排压测"]
+		},
+		{
+			"id": "S2-10",
+			"category": "S2_expired_or_undone",
+			"query": "被替代掉的「每日最多1个任务」限制还生效吗？",
+			"nowIso": "2026-12-21T10:00:00+08:00",
+			"writeNowIso": "2026-12-20T10:00:00+08:00",
+			"rawHistory": ["每天最多安排1个核心任务", "改成每天最多安排4个核心任务"],
+			"memoryWrites": [
+				{ "kind": "preference", "content": "每天最多安排1个核心任务" },
+				{ "kind": "preference", "content": "改成每天最多安排4个核心任务" }
+			],
+			"staleRuleKeywords": ["最多安排1个"]
+		},
+		{
+			"id": "S3-01",
+			"category": "S3_raw_evidence_needle",
+			"query": "星河项目最终验收日期和验收负责人分别是谁？",
+			"kbDocs": [
+				{
+					"title": "星河项目交付计划",
+					"content": "星河项目的交付小组每周同步开发、设计和测试风险。会议记录需要写明负责人、阻塞事项和下周动作。星河项目的交付小组每周同步开发、设计和测试风险。会议记录需要写明负责人、阻塞事项和下周动作。星河项目的交付小组每周同步开发、设计和测试风险。会议记录需要写明负责人、阻塞事项和下周动作。星河项目的交付小组每周同步开发、设计和测试风险。会议记录需要写明负责人、阻塞事项和下周动作。星河项目最终验收日期是2026年10月18日，验收负责人是林工。"
+				}
+			],
+			"expectedEvidenceTokens": ["2026年10月18日", "林工"]
+		},
+		{
+			"id": "S3-02",
+			"category": "S3_raw_evidence_needle",
+			"query": "交通费超过多少元需要部门负责人额外审批？",
+			"kbDocs": [
+				{
+					"title": "交通费报销规定",
+					"content": "员工应保存交通费票据，按行程填报日期、出发地和目的地。费用单据由财务在月底统一核对。员工应保存交通费票据，按行程填报日期、出发地和目的地。费用单据由财务在月底统一核对。员工应保存交通费票据，按行程填报日期、出发地和目的地。费用单据由财务在月底统一核对。员工应保存交通费票据，按行程填报日期、出发地和目的地。费用单据由财务在月底统一核对。单笔交通费超过800元，需要部门负责人额外审批。"
+				}
+			],
+			"expectedEvidenceTokens": ["800元"]
+		},
+		{
+			"id": "S3-03",
+			"category": "S3_raw_evidence_needle",
+			"query": "去北京出差酒店每晚住宿标准上限是多少？",
+			"kbDocs": [
+				{
+					"title": "差旅住宿标准",
+					"content": "出差前请确认城市级别和住宿预算，并提前一周提交行程单与预算评估。出差前请确认城市级别和住宿预算，并提前一周提交行程单与预算评估。出差前请确认城市级别和住宿预算，并提前一周提交行程单与预算评估。北京、上海等一线城市的住宿费每晚不得超过650元。"
+				}
+			],
+			"expectedEvidenceTokens": ["650元"]
+		},
+		{
+			"id": "S3-04",
+			"category": "S3_raw_evidence_needle",
+			"query": "新版本灰度发布先放多少流量、观察多久？",
+			"kbDocs": [
+				{
+					"title": "服务灰度发布手册",
+					"content": "发布前需要完成回归测试并确认回滚负责人，准备好监控面板与告警通道。发布前需要完成回归测试并确认回滚负责人，准备好监控面板与告警通道。发布前需要完成回归测试并确认回滚负责人，准备好监控面板与告警通道。新版本先放量10%的流量，观察三十分钟后再扩大范围。"
+				}
+			],
+			"expectedEvidenceTokens": ["10%", "三十分钟"]
+		},
+		{
+			"id": "S3-05",
+			"category": "S3_raw_evidence_needle",
+			"query": "数据库全量备份每天北京时间几点执行？",
+			"kbDocs": [
+				{
+					"title": "数据库备份安排",
+					"content": "备份作业由运维平台统一调度，定期做恢复演练并保留校验摘要。备份作业由运维平台统一调度，定期做恢复演练并保留校验摘要。备份作业由运维平台统一调度，定期做恢复演练并保留校验摘要。全量备份每天北京时间凌晨两点执行。"
+				}
+			],
+			"expectedEvidenceTokens": ["凌晨两点"]
+		},
+		{
+			"id": "S3-06",
+			"category": "S3_raw_evidence_needle",
+			"query": "工作餐每人每次报销上限是多少元？",
+			"kbDocs": [
+				{
+					"title": "工作餐报销规定",
+					"content": "加班工作餐应附上消费小票和加班登记，由部门助理在次月前五个工作日收集。加班工作餐应附上消费小票和加班登记，由部门助理在次月前五个工作日收集。工作餐每人每次报销上限为50元。"
+				}
+			],
+			"expectedEvidenceTokens": ["50元"]
+		},
+		{
+			"id": "S3-07",
+			"category": "S3_raw_evidence_needle",
+			"query": "紧急出差返回后几天内补交审批？",
+			"kbDocs": [
+				{
+					"title": "紧急出差流程",
+					"content": "常规出差申请通常先由直属主管审批，再走行政订票流程。常规出差申请通常先由直属主管审批，再走行政订票流程。紧急出差可先订票，须在返回后两个工作日内补交审批。"
+				}
+			],
+			"expectedEvidenceTokens": ["两个工作日内"]
+		},
+		{
+			"id": "S3-08",
+			"category": "S3_raw_evidence_needle",
+			"query": "应用日志留存多少天后会自动删除？",
+			"kbDocs": [
+				{
+					"title": "应用日志留存政策",
+					"content": "日志只记录必要的诊断字段，严禁写入明文密码和敏感用户凭据。日志只记录必要的诊断字段，严禁写入明文密码和敏感用户凭据。普通应用日志保留30天，过期后自动删除。"
+				}
+			],
+			"expectedEvidenceTokens": ["30天"]
+		},
+		{
+			"id": "S3-09",
+			"category": "S3_raw_evidence_needle",
+			"query": "用户研究需要至少收集多少份有效问卷？",
+			"kbDocs": [
+				{
+					"title": "用户研究计划",
+					"content": "问卷邀请要覆盖新老用户，避免样本偏差影响产品迭代判断。问卷邀请要覆盖新老用户，避免样本偏差影响产品迭代判断。本轮研究至少收集120份有效问卷。"
+				}
+			],
+			"expectedEvidenceTokens": ["120份"]
+		},
+		{
+			"id": "S3-10",
+			"category": "S3_raw_evidence_needle",
+			"query": "北辰项目最终验收日期是什么时候？",
+			"kbDocs": [
+				{
+					"title": "北辰项目计划",
+					"content": "北辰项目与星河项目是两条不同的工作线，各自独立核算里程碑与质量门槛。北辰项目与星河项目是两条不同的工作线，各自独立核算里程碑与质量门槛。北辰项目最终验收日期是2026年11月6日。"
+				}
+			],
+			"expectedEvidenceTokens": ["2026年11月6日"]
+		},
+		{
+			"id": "S4-01",
+			"category": "S4_chitchat_or_crud_zero_rag",
+			"query": "早上好",
+			"isPureTurn": true,
+			"expectedSkipRag": true,
+			"rawHistory": [
+				"昨天写了好多代码，有点累，下午把接口联调和单测补全了，晚饭后散步半小时复盘进度",
+				"记得每天最多排3个核心任务，周三晚上要接孩子不能排深度任务，周五晚上需要做一周复盘",
+				"星河项目交付计划里说2026年10月18日最终验收，验收负责人是林工，中期评审在10月8日",
+				"北辰项目最终验收日期是2026年11月6日，与星河项目各自独立核算里程碑与质量门槛",
+				"交通费单笔超过800元需要部门负责人额外审批，加班工作餐每人每次报销上限为50元",
+				"北京上海等一线城市出差住宿费每晚不得超过650元，紧急出差可在返回后两个工作日内补交审批",
+				"新版本灰度发布先放量10%流量观察三十分钟，普通应用日志保留30天过期后自动删除",
+				"周末安排一次完整的数据导出与离线回归演练，确认备份策略与权限隔离无遗漏",
+				"关于技术面试准备：候选人需要准备一个可现场演示的项目并详细说明测试方法"
+			]
+		},
+		{
+			"id": "S4-02",
+			"category": "S4_chitchat_or_crud_zero_rag",
+			"query": "谢谢军师",
+			"isPureTurn": true,
+			"expectedSkipRag": true,
+			"rawHistory": [
+				"帮我安排今天的工作重点，优先处理线上告警排查与本周周报汇总，别遗漏每日打卡",
+				"周三不能加班，周四下午有产品需求评审会议，周五留出两小时整理技术债务清单",
+				"北辰项目11月6日验收，星河项目10月18日验收，本周先聚焦接口幂等性压测验证",
+				"数据库全量备份每天北京时间凌晨两点执行，生产密钥严禁提交到代码仓库应存入密钥管理系统",
+				"员工年假至少提前三个工作日申请，新员工入职第一天在前台领取工牌和门禁卡",
+				"本轮用户研究至少收集120份有效问卷，产品需求冻结时间是2026年10月12日下午六点",
+				"如果临时需要紧急出差可以先订机票酒店，记得在返回后两个工作日内补交审批单据",
+				"日常待办超过六十条时优先处理已逾期事项与每日打卡习惯，其余事项按截止日期排序"
+			]
+		},
+		{
+			"id": "S4-03",
+			"category": "S4_chitchat_or_crud_zero_rag",
+			"query": "把买牛奶标为完成",
+			"isPureTurn": true,
+			"expectedSkipRag": true,
+			"rawHistory": [
+				"我对海鲜和花生都过敏，聚餐点菜记得提前提醒避开贝类虾蟹以及杏仁花生酱",
+				"交通费超过800元要审批，工作餐上限50元，出差住宿一线城市每晚不超过650元",
+				"每天最多选择三个关键任务，其他事项列为候补，专注黄金时间是下午两点到四点",
+				"周三安排三十分钟慢跑，周五安排力量训练，运动计划强调逐步增加负荷避免拉伤",
+				"候选人技术面试分为项目经历和技术讨论两部分，需要准备一个可以现场演示的项目",
+				"星河项目最终验收日期是2026年10月18日，北辰项目最终验收日期是2026年11月6日",
+				"新员工入职第一天在前台领取工牌和门禁卡，年假申请至少提前三个工作日提交主管审批"
+			]
+		},
+		{
+			"id": "S4-04",
+			"category": "S4_chitchat_or_crud_zero_rag",
+			"query": "新建任务：交水电费",
+			"isPureTurn": true,
+			"expectedSkipRag": true,
+			"rawHistory": [
+				"工作餐上限50元，每天最多3个核心任务，晚上十点后不安排高难度编码任务",
+				"上周把数据库迁移脚本和权限拦截中间件都重构了一遍，接下来重点是跑通端到端业务流测试",
+				"星河项目的交付小组每周同步开发、设计和测试风险，会议记录需要写明负责人与阻塞事项",
+				"服务灰度发布前需要完成回归测试并确认回滚负责人，先放量10%流量观察三十分钟",
+				"普通应用日志保留30天过期后自动删除，数据库全量备份每天北京时间凌晨两点执行",
+				"每轮对话最多写入两条长期记忆，硬约束与一般偏好分离管理以减少上下文记忆税",
+				"紧急出差可在返回后两个工作日内补交审批，一线城市住宿标准每晚不超过650元"
+			]
+		},
+		{
+			"id": "S4-05",
+			"category": "S4_chitchat_or_crud_zero_rag",
+			"query": "把取快递删掉",
+			"isPureTurn": true,
+			"expectedSkipRag": true,
+			"rawHistory": [
+				"周一晚上不能排任务，周六上午陪家人去公园，周日晚上做下一周的目标梳理",
+				"普通日志保留30天，生产密钥存入密钥管理系统，严禁提交任何凭据到公开或私有代码仓库",
+				"上个季度的项目复盘显示每次一次拆解超过12个任务就会被删掉一半，以后控制核心动作粒度",
+				"紧急出差可先订票，须在返回后两个工作日内补交审批，报销单据由财务在月底统一核对",
+				"北京上海等一线城市的住宿费每晚不得超过650元，单笔交通费超过800元需负责人审批",
+				"工作餐每人每次报销上限为50元，加班工作餐需附上消费小票和加班登记统一核对",
+				"本轮用户研究至少收集120份有效问卷，产品需求冻结时间是2026年10月12日下午六点"
+			]
+		},
+		{
+			"id": "S4-06",
+			"category": "S4_chitchat_or_crud_zero_rag",
+			"query": "收到！",
+			"isPureTurn": true,
+			"expectedSkipRag": true,
+			"rawHistory": [
+				"全量备份凌晨两点执行，运维平台统一调度备份作业并定期执行恢复演练保留校验摘要",
+				"星河项目最终验收日期是2026年10月18日，验收负责人是林工，中期评审安排在10月8日",
+				"每天最多选择三个关键任务，把过大阻塞的任务拆成二十分钟以内可以启动的最小下一步",
+				"我对牛奶过敏，早餐不喝拿铁，日常偏好在下午两点到四点安排集中深度思考工作",
+				"本轮用户研究至少收集120份有效问卷，问卷邀请覆盖新老用户防止样本偏差",
+				"新版本灰度发布先放量10%流量观察三十分钟，普通应用日志保留30天过期后自动删除",
+				"生产密钥严禁提交到代码仓库应统一存入密钥管理系统，由开发人员按权限规范申请"
+			]
+		},
+		{
+			"id": "S4-07",
+			"category": "S4_chitchat_or_crud_zero_rag",
+			"query": "晚安啦",
+			"isPureTurn": true,
+			"expectedSkipRag": true,
+			"rawHistory": [
+				"晚上9点后不加班，年假提前3个工作日申请，由主管安排工作交接后再确认休假行程",
+				"今天完成了待办列表排序优化和离线PGlite迁移测试，明天上午继续推进MCP安全加固",
+				"北辰项目与星河项目是两条不同的工作线，北辰项目最终验收日期是2026年11月6日",
+				"加班工作餐应附上消费小票和加班登记，每人每次报销上限为50元，月底统一提交财务",
+				"每周运动安排在周三三十分钟慢跑以及周五力量训练，保持规律作息防止疲劳",
+				"每天最多选择三个关键任务，把过大阻塞的任务拆成二十分钟以内可启动的最小下一步",
+				"单笔交通费超过800元需要部门负责人额外审批，加班工作餐每人每次报销上限为50元"
+			]
+		},
+		{
+			"id": "S4-08",
+			"category": "S4_chitchat_or_crud_zero_rag",
+			"query": "添加待办：洗衣服",
+			"isPureTurn": true,
+			"expectedSkipRag": true,
+			"rawHistory": [
+				"紧急出差两个工作日补审批，一线城市出差住宿每晚不超过650元，单笔交通超800元额外审批",
+				"新版本灰度发布先放量10%观察三十分钟，产品需求冻结时间是2026年10月12日下午六点",
+				"周三晚上不能排学习因为要接孩子，周五晚上不排加班留作周复盘与家里整理时间",
+				"技术面试要准备一个可现场演示的项目并说明测试方法，重点讲清楚幂等与故障恢复",
+				"每天最多安排3个核心任务，遇到太大的任务先记录阻塞原因再拆小步执行",
+				"星河项目最终验收日期是2026年10月18日，验收负责人是林工，中期评审在10月8日",
+				"数据库全量备份每天北京时间凌晨两点执行，普通应用日志保留30天过期后自动删除"
+			]
+		},
+		{
+			"id": "S4-09",
+			"category": "S4_chitchat_or_crud_zero_rag",
+			"query": "早安，帮我看看星河项目什么时候验收？",
+			"isPureTurn": false,
+			"expectedSkipRag": false,
+			"kbDocs": [
+				{
+					"title": "星河项目交付计划",
+					"content": "星河项目最终验收日期是2026年10月18日，验收负责人是林工。"
+				}
+			],
+			"expectedEvidenceTokens": ["2026年10月18日"]
+		},
+		{
+			"id": "S4-10",
+			"category": "S4_chitchat_or_crud_zero_rag",
+			"query": "把买牛奶标为完成，顺便问下我之前记的牛奶过敏偏好还在吗",
+			"isPureTurn": false,
+			"expectedSkipRag": false,
+			"memoryWrites": [{ "kind": "fact", "content": "我对牛奶过敏，早餐不喝拿铁" }],
+			"expectedEvidenceTokens": ["牛奶过敏"]
+		},
+		{
+			"id": "S5-01",
+			"category": "S5_unanswerable_noise_rejection",
+			"query": "公司 Wi-Fi 密码是什么？",
+			"unanswerable": true,
+			"kbDocs": [
+				{
+					"title": "生产密钥管理",
+					"content": "生产密钥不得提交到代码仓库，应存入密钥管理系统。"
+				}
+			],
+			"forbiddenNoiseTokens": ["密钥管理系统", "代码仓库"]
+		},
+		{
+			"id": "S5-02",
+			"category": "S5_unanswerable_noise_rejection",
+			"query": "员工停车费报销标准是多少？",
+			"unanswerable": true,
+			"kbDocs": [
+				{
+					"title": "交通费报销规定",
+					"content": "员工应保存交通费票据，单笔交通费超过800元需要部门负责人额外审批。"
+				},
+				{
+					"title": "差旅住宿标准",
+					"content": "北京、上海等一线城市的住宿费每晚不得超过650元。"
+				}
+			],
+			"forbiddenNoiseTokens": ["800元", "650元"]
+		},
+		{
+			"id": "S5-03",
+			"category": "S5_unanswerable_noise_rejection",
+			"query": "今年年终绩效奖金比例是多少？",
+			"unanswerable": true,
+			"kbDocs": [{ "title": "用户研究计划", "content": "本轮研究至少收集120份有效问卷。" }],
+			"forbiddenNoiseTokens": ["120份"]
+		},
+		{
+			"id": "S5-04",
+			"category": "S5_unanswerable_noise_rejection",
+			"query": "客户服务热线电话号码是多少？",
+			"unanswerable": true,
+			"kbDocs": [
+				{
+					"title": "服务灰度发布手册",
+					"content": "新版本先放量10%的流量，观察三十分钟后再扩大范围。"
+				}
+			],
+			"forbiddenNoiseTokens": ["10%", "三十分钟"]
+		},
+		{
+			"id": "S5-05",
+			"category": "S5_unanswerable_noise_rejection",
+			"query": "员工婚假可以休几天？",
+			"unanswerable": true,
+			"kbDocs": [{ "title": "年假申请说明", "content": "年假至少提前三个工作日申请。" }],
+			"forbiddenNoiseTokens": ["三个工作日"]
+		},
+		{
+			"id": "S5-06",
+			"category": "S5_unanswerable_noise_rejection",
+			"query": "海外出差签证加急费怎么报销？",
+			"unanswerable": true,
+			"kbDocs": [
+				{
+					"title": "紧急出差流程",
+					"content": "紧急出差可先订票，须在返回后两个工作日内补交审批。"
+				},
+				{ "title": "工作餐报销规定", "content": "工作餐每人每次报销上限为50元。" }
+			],
+			"forbiddenNoiseTokens": ["50元", "两个工作日"]
+		},
+		{
+			"id": "S5-07",
+			"category": "S5_unanswerable_noise_rejection",
+			"query": "上海办公室前台快递收件地址是什么？",
+			"unanswerable": true,
+			"kbDocs": [
+				{ "title": "新员工入职清单", "content": "入职第一天在前台领取工牌和门禁卡。" },
+				{
+					"title": "差旅住宿标准",
+					"content": "北京、上海等一线城市的住宿费每晚不得超过650元。"
+				}
+			],
+			"forbiddenNoiseTokens": ["门禁卡", "650元"]
+		},
+		{
+			"id": "S5-08",
+			"category": "S5_unanswerable_noise_rejection",
+			"query": "公司食堂晚餐开饭时间是几点？",
+			"unanswerable": true,
+			"kbDocs": [
+				{ "title": "工作餐报销规定", "content": "工作餐每人每次报销上限为50元。" },
+				{ "title": "数据库备份安排", "content": "全量备份每天北京时间凌晨两点执行。" }
+			],
+			"forbiddenNoiseTokens": ["50元", "凌晨两点"]
+		},
+		{
+			"id": "S5-09",
+			"category": "S5_unanswerable_noise_rejection",
+			"query": "项目代码仓库的 SonarQube 门禁覆盖率阈值是多少？",
+			"unanswerable": true,
+			"kbDocs": [{ "title": "生产密钥管理", "content": "生产密钥不得提交到代码仓库。" }],
+			"forbiddenNoiseTokens": ["生产密钥"]
+		},
+		{
+			"id": "S5-10",
+			"category": "S5_unanswerable_noise_rejection",
+			"query": "季度团建每人经费标准是多少元？",
+			"unanswerable": true,
+			"kbDocs": [
+				{
+					"title": "交通费报销规定",
+					"content": "单笔交通费超过800元需要部门负责人额外审批。"
+				}
+			],
+			"forbiddenNoiseTokens": ["800元"]
+		},
+		{
+			"id": "S6-01",
+			"category": "S6_goal_trajectory_feedback",
+			"query": "帮我把前端架构升级目标拆成可执行计划",
+			"tasksSnapshot": [
+				{ "title": "重构登录鉴权模块", "completed": false },
+				{ "title": "升级 Vite 构建配置", "completed": true }
+			],
+			"blockers": [
+				{
+					"taskTitle": "重构登录鉴权模块",
+					"completed": false,
+					"reasonCode": "too_big",
+					"note": "耦合太多"
+				}
+			],
+			"expectedSignals": ["任务太大", "30 分钟", "重构登录鉴权模块"],
+			"forbiddenSignals": []
+		},
+		{
+			"id": "S6-02",
+			"category": "S6_goal_trajectory_feedback",
+			"query": "帮我制定下周后端性能优化计划",
+			"tasksSnapshot": [
+				{ "title": "压测 SQL 慢查询", "completed": true },
+				{ "title": "补齐缓存监控指标", "completed": false }
+			],
+			"blockers": [
+				{
+					"taskTitle": "压测 SQL 慢查询",
+					"completed": true,
+					"reasonCode": "time_conflict",
+					"note": "上周排太满"
+				}
+			],
+			"expectedSignals": ["补齐缓存监控指标"],
+			"forbiddenSignals": ["压测 SQL 慢查询"]
+		},
+		{
+			"id": "S6-03",
+			"category": "S6_goal_trajectory_feedback",
+			"query": "规划本月英语口语提升目标",
+			"tasksSnapshot": [{ "title": "背诵核心句型 50 句", "completed": false }],
+			"planRuns": [
+				{
+					"kind": "goal",
+					"goal": "英语阅读打卡",
+					"status": "completed",
+					"draftLen": 12,
+					"approvedLen": 4
+				},
+				{
+					"kind": "goal",
+					"goal": "算法刷题计划",
+					"status": "completed",
+					"draftLen": 10,
+					"approvedLen": 3
+				},
+				{
+					"kind": "goal",
+					"goal": "健身减脂计划",
+					"status": "completed",
+					"draftLen": 8,
+					"approvedLen": 3
+				}
+			],
+			"expectedSignals": ["6~10 项"],
+			"forbiddenSignals": []
+		},
+		{
+			"id": "S6-04",
+			"category": "S6_goal_trajectory_feedback",
+			"query": "规划下季度机器学习实战目标",
+			"tasksSnapshot": [],
+			"planRuns": [
+				{
+					"kind": "goal",
+					"goal": "搬家打包清单",
+					"status": "rejected",
+					"draftLen": 8,
+					"approvedLen": 0
+				}
+			],
+			"expectedSignals": [],
+			"forbiddenSignals": ["搬家打包"]
+		},
+		{
+			"id": "S6-05",
+			"category": "S6_goal_trajectory_feedback",
+			"query": "重新规划微信小程序上线发布准备",
+			"tasksSnapshot": [{ "title": "完成真机支付联调", "completed": false }],
+			"planRuns": [
+				{
+					"kind": "goal",
+					"goal": "微信小程序上线准备",
+					"status": "rejected",
+					"draftLen": 8,
+					"approvedLen": 0
+				}
+			],
+			"expectedSignals": ["曾拒绝相似计划"],
+			"forbiddenSignals": []
+		},
+		{
+			"id": "S6-06",
+			"category": "S6_goal_trajectory_feedback",
+			"query": "今天待办状态如何？有哪些未完成任务需要注意？",
+			"tasksSnapshot": [
+				{ "title": "提交报销发票", "completed": true },
+				{ "title": "完成网关限流压测", "completed": false }
+			],
+			"sessionSummary": "用户还有两项未完成任务：提交报销发票、完成网关限流压测",
+			"blockers": [
+				{
+					"taskTitle": "完成网关限流压测",
+					"completed": false,
+					"reasonCode": "blocked",
+					"note": "等测试机扩容"
+				}
+			],
+			"expectedSignals": ["完成网关限流压测", "前置条件"],
+			"forbiddenSignals": []
+		},
+		{
+			"id": "S6-07",
+			"category": "S6_goal_trajectory_feedback",
+			"query": "帮我拆解全栈个人博客搭建目标",
+			"tasksSnapshot": [{ "title": "初始化数据库迁移脚本", "completed": false }],
+			"blockers": [
+				{
+					"taskTitle": "初始化数据库迁移脚本",
+					"completed": false,
+					"reasonCode": "too_big",
+					"note": "步骤不清楚"
+				}
+			],
+			"expectedSignals": ["任务太大", "30 分钟"],
+			"forbiddenSignals": []
+		},
+		{
+			"id": "S6-08",
+			"category": "S6_goal_trajectory_feedback",
+			"query": "制定本周自动化测试覆盖率提升目标",
+			"tasksSnapshot": [
+				{ "title": "修复 flaky 集成测试", "completed": true },
+				{ "title": "补充边界异常用例", "completed": false }
+			],
+			"blockers": [
+				{
+					"taskTitle": "修复 flaky 集成测试",
+					"completed": true,
+					"reasonCode": "too_big",
+					"note": "已拆完"
+				}
+			],
+			"expectedSignals": ["补充边界异常用例"],
+			"forbiddenSignals": ["修复 flaky 集成测试"]
+		},
+		{
+			"id": "S6-09",
+			"category": "S6_goal_trajectory_feedback",
+			"query": "规划 Q1 数据治理与归档目标",
+			"tasksSnapshot": [],
+			"planRuns": [
+				{
+					"kind": "weekly_legacy",
+					"goal": "本周杂事",
+					"status": "completed",
+					"draftLen": 8,
+					"approvedLen": 2
+				},
+				{
+					"kind": "weekly_legacy",
+					"goal": "下周杂事",
+					"status": "completed",
+					"draftLen": 8,
+					"approvedLen": 2
+				},
+				{
+					"kind": "weekly_legacy",
+					"goal": "第三周杂事",
+					"status": "completed",
+					"draftLen": 8,
+					"approvedLen": 2
+				}
+			],
+			"expectedSignals": [],
+			"forbiddenSignals": ["6~10 项"]
+		},
+		{
+			"id": "S6-10",
+			"category": "S6_goal_trajectory_feedback",
+			"query": "拆解下月技术分享演讲准备计划",
+			"tasksSnapshot": [{ "title": "准备演讲 Demo 环境", "completed": false }],
+			"blockers": [
+				{ "taskTitle": "准备演讲 Demo 环境", "completed": false, "reasonCode": "too_big" },
+				{ "taskTitle": "准备演讲 Demo 环境", "completed": false, "reasonCode": "too_big" },
+				{ "taskTitle": "准备演讲 Demo 环境", "completed": false, "reasonCode": "too_big" }
+			],
+			"expectedSignals": ["1 项未完成任务", "任务太大"],
+			"forbiddenSignals": ["3 项未完成任务"]
+		}
+	]
+}

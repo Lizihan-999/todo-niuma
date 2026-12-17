@@ -51,8 +51,8 @@ test('倒灌回归：打勾 → 取消打勾 → 再打勾 全序列（JsonRepo�
 	db.tasks.push(daily as Task);
 
 	// 初始状态：未打勾
-	let tasks = await repo.listTasks('local');
-	let t = tasks.find((x) => x.id === 'daily-1')!;
+	const tasks = await repo.listTasks('local');
+	const t = tasks.find((x) => x.id === 'daily-1')!;
 	assert.equal(t.completed, false, '初始 completed 应为 false');
 	assert.equal(t.doneToday, false, '初始 doneToday 应为 false');
 	assert.equal(t.streak, 0, '初始 streak 应为 0');
@@ -113,7 +113,11 @@ test('倒灌防御纵深：updateTask 对每日任务忽略 fields.completed', a
 	const updated = await repo.updateTask('local', 'daily-2', { completed: false });
 	assert.ok(updated !== null);
 	// completed 应为派生值（今天仍在 doneDates 中 → true），而非 fields.completed=false
-	assert.equal(updated!.completed, true, '防御纵深：updateTask 应忽略每日任务的 fields.completed');
+	assert.equal(
+		updated!.completed,
+		true,
+		'防御纵深：updateTask 应忽略每日任务的 fields.completed',
+	);
 	assert.equal(updated!.doneToday, true);
 
 	// 存储层 completed 列仍为 false

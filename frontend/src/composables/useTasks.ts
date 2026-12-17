@@ -9,12 +9,9 @@ export interface TaskFilterState {
 	completed?: boolean;
 }
 
-/** 本地 'YYYY-MM-DD'（按浏览器时区），与 dueDate 格式一致可直接比较 */
-export function todayStr(): string {
-	const d = new Date();
-	const mm = String(d.getMonth() + 1).padStart(2, '0');
-	const dd = String(d.getDate()).padStart(2, '0');
-	return `${d.getFullYear()}-${mm}-${dd}`;
+/** 北京时间（UTC+8）'YYYY-MM-DD'，与后端 todayBeijing() 口径严格一致 */
+export function todayStr(nowMs: number = Date.now()): string {
+	return new Date(nowMs + 8 * 3600_000).toISOString().slice(0, 10);
 }
 
 /** 逾期 = 有截止日期 且 早于今天 且 未完成 */
@@ -52,7 +49,9 @@ export function useTasks() {
 		if (ranking) {
 			const rankIndex = new Map(ranking.map((id, i) => [id, i]));
 			arr.sort(
-				(a, b) => (rankIndex.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (rankIndex.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+				(a, b) =>
+					(rankIndex.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
+					(rankIndex.get(b.id) ?? Number.MAX_SAFE_INTEGER),
 			);
 			return arr;
 		}
@@ -164,14 +163,15 @@ export function useTasks() {
 
 	/** 乐观删除：本地先移除，请求失败回滚 */
 	async function removeTask(id: string): Promise<void> {
+		const seq = fetchSeq;
 		const snapshot = tasks.value;
 		tasks.value = tasks.value.filter((t) => t.id !== id);
 		error.value = '';
 		try {
 			await taskApi.remove(id);
 		} catch (err) {
-			// 重置后不回滚旧账号快照
-			if (snapshot.some((t) => t.id === id)) tasks.value = snapshot;
+			// 重置或重新拉取后不回滚旧账号快照
+			if (seq === fetchSeq && snapshot.some((t) => t.id === id)) tasks.value = snapshot;
 			error.value = messageOf(err);
 			throw err;
 		}

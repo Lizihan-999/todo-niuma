@@ -15,5 +15,10 @@
 			"@todo/shared": ["../shared/src"]
 		}
 	},
-	"include": ["src/**/*.ts"]
+	// A-1b：把 tests/ 纳入类型门禁（此前 include 仅 src/**/*.ts，测试从不类型检查）。
+	// 排除 frontend-utils.test.ts：它按相对路径 import ../../frontend/src/utils/*（前端源码），
+	// 在 backend 的 tsconfig 下会拉入前端文件并报 `@todo/shared` 无法解析——那是前端包自身的类型边界
+	// （由 frontend 的 tsconfig 负责），不属 backend 门禁范畴；其运行时经 tsx 正常执行、不受此排除影响。
+	"include": ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts"],
+	"exclude": ["tests/frontend-utils.test.ts"]
 }

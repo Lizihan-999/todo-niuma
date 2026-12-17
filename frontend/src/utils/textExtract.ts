@@ -57,9 +57,10 @@ function joinTitle(base: string, heading: string): string {
  * 超长单元先落缓冲再按 2000 字硬切；最多 20 块，截尾部分计入 skipped。
  * 各提取器只负责把文档拆成「带可选 title 的语义单元」，配额裁剪统一在这里收口。
  */
-export function chunkDocUnits(
-	units: Array<{ title?: string; text: string }>,
-): { chunks: DocChunk[]; skipped: number } {
+export function chunkDocUnits(units: Array<{ title?: string; text: string }>): {
+	chunks: DocChunk[];
+	skipped: number;
+} {
 	const chunks: DocChunk[] = [];
 	let buf = '';
 	let bufTitle: string | undefined;
@@ -181,9 +182,41 @@ export function pickTextFlavor(ext: string): TextFlavor {
 	if (e === 'md' || e === 'markdown') return 'md';
 	if (
 		[
-			'js', 'mjs', 'cjs', 'ts', 'mts', 'tsx', 'jsx', 'vue', 'py', 'rb', 'go', 'rs',
-			'java', 'kt', 'c', 'h', 'cpp', 'cc', 'hpp', 'cs', 'php', 'swift', 'sh', 'bash',
-			'zsh', 'ps1', 'sql', 'yaml', 'yml', 'toml', 'ini', 'json', 'css', 'scss', 'less',
+			'js',
+			'mjs',
+			'cjs',
+			'ts',
+			'mts',
+			'tsx',
+			'jsx',
+			'vue',
+			'py',
+			'rb',
+			'go',
+			'rs',
+			'java',
+			'kt',
+			'c',
+			'h',
+			'cpp',
+			'cc',
+			'hpp',
+			'cs',
+			'php',
+			'swift',
+			'sh',
+			'bash',
+			'zsh',
+			'ps1',
+			'sql',
+			'yaml',
+			'yml',
+			'toml',
+			'ini',
+			'json',
+			'css',
+			'scss',
+			'less',
 		].includes(e)
 	) {
 		return 'code';

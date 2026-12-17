@@ -5,8 +5,9 @@ import { ApiError, isUnauthorizedError, type ChatMessage, type ChatToolTrace } f
 import { useChat, ChatStreamError } from '@/composables/useChat';
 import { useProfile } from '@/composables/useProfile';
 import { useVoiceInput } from '@/composables/useVoiceInput';
-import { estimateCost, estimateAudioCost, formatCny, formatTokens } from '@/utils/tokenBudget';
+import { estimateSessionCost, estimateAudioCost, formatCny, formatTokens } from '@/utils/tokenBudget';
 import { safeSlice } from '@/utils/safeSlice';
+import WeeklyPlanPanel from '@/components/WeeklyPlanPanel.vue';
 import type { UserMemory } from '@/api/client';
 
 const emit = defineEmits<{
@@ -17,6 +18,7 @@ const emit = defineEmits<{
 	unauthorized: [];
 	/** 402 无钥匙：外层打开设置中心配钥匙 */
 	'open-settings': [];
+	'tasks-changed': [];
 }>();
 
 /* ---------------- 402/钥匙错误分流：逐字复刻 AiPanel fail() 语义 ---------------- */
@@ -101,6 +103,9 @@ const {
 const MSG_MAX = 2000;
 const inputText = ref('');
 const inputRef = ref<HTMLTextAreaElement | null>(null);
+const weeklyPlanRef = ref<InstanceType<typeof WeeklyPlanPanel> | null>(null);
+const weeklyPlanEnabled = import.meta.env.VITE_GOAL_PLAN === 'on';
+const goalTargetDate = ref('');
 const msgListRef = ref<HTMLElement | null>(null);
 
 const canSend = computed(() => inputText.value.trim().length > 0 && !streaming.value);
@@ -113,9 +118,29 @@ async function handleSend(): Promise<void> {
 		// 修复轮 C9（M4 输入保全）：只有发送成功才清空输入框；
 		// 失败（无钥匙/断网/流中出错）时文字原样保留，用户改完可直接重发
 		inputText.value = '';
+		if (
+			toolEvents.value.some((ev) =>
+				['create_task', 'complete_task', 'update_task', 'propose_goal_plan', 'replan_goal_plan'].includes(ev.name),
+			)
+		) {
+			emit('tasks-changed');
+			void weeklyPlanRef.value?.refresh();
+		}
 	} catch (err) {
 		fail(err);
 	}
+}
+
+async function handleGeneratePlan(): Promise<void> {
+	if (!inputText.value.trim() || streaming.value) return;
+	await weeklyPlanRef.value?.start(inputText.value.trim(), goalTargetDate.value || undefined);
+}
+
+async function handlePlanSessionCreated(id: string): Promise<void> {
+	try {
+		await fetchSessions();
+		await selectSession(id);
+	} catch (error) { fail(error); }
 }
 
 function handleKeydown(e: KeyboardEvent): void {
@@ -229,12 +254,12 @@ const usageText = computed(() => {
 const costInfo = computed(() => {
 	const s = sessionUsage.value;
 	if (!s || (s.tokensIn <= 0 && s.tokensOut <= 0)) return null;
-	return estimateCost(s.tokensIn, s.tokensOut, s.model);
+	return estimateSessionCost(s);
 });
 
 const costText = computed(() =>
 	costInfo.value
-		? `本次对话约 ${formatCny(costInfo.value.cny)}${costInfo.value.estimated ? '（估）' : ''}`
+		? `Agent 回复约 ${formatCny(costInfo.value.cny)}${costInfo.value.estimated ? '（估）' : ''}`
 		: '',
 );
 
@@ -249,7 +274,7 @@ const costTokensText = computed(() =>
 const costTitle = computed(() => {
 	const c = costInfo.value;
 	if (!c) return '';
-	return `${c.model} 牌价：输入 ${c.tokensIn}/1000 × ¥${c.inputPerK} + 输出 ${c.tokensOut}/1000 × ¥${c.outputPerK} = ¥${c.cny}`;
+	return `${c.model}；按各模型静态单价估算，仅含 Agent 调用，不含摘要、检索向量、重排和语音费用。上游缺失的用量未计入。`;
 });
 
 /* ---------------- 工具轨迹折叠 ---------------- */
@@ -494,8 +519,16 @@ function formatTime(iso: string): string {
 						跟军师唠唠？它啥都能帮你整 💪
 					</p>
 
-					<!-- 消息气泡（修复轮 C9：chatRows 单一来源渲染——tool 行与 assistant.toolCalls 双写去重） -->
-					<template v-for="row in chatRows" :key="row.key">
+						<!-- 消息气泡（修复轮 C9：chatRows 单一来源渲染——tool 行与 assistant.toolCalls 双写去重） -->
+						<WeeklyPlanPanel
+							v-if="weeklyPlanEnabled"
+							ref="weeklyPlanRef"
+							:session-id="currentSessionId"
+							@session-created="handlePlanSessionCreated"
+							@tasks-changed="emit('tasks-changed')"
+							@error="fail"
+						/>
+						<template v-for="row in chatRows" :key="row.key">
 					<!-- 独立 tool 轨迹行：仅当该消息没有同批 toolCalls 时才会出现在这里，工具名从 content JSON 解析 -->
 					<div v-if="row.kind === 'trace'" class="chat-bubble chat-bubble--tool">
 						<button
@@ -516,7 +549,7 @@ function formatTime(iso: string): string {
 						:class="`chat-bubble--${row.msg.role}`"
 					>
 						<!-- assistant 消息 -->
-						<template v-if="row.msg.role === 'assistant'">
+						<template v-if="row.msg.role === 'assistant'"><div class="chat-ai-label">🏷️ AI 生成内容 · 请核实后使用</div>
 							<div class="chat-bubble-content">{{ row.msg.content }}</div>
 							<!-- 工具轨迹折叠（单一来源：assistant.toolCalls 优先） -->
 							<template v-if="row.msg.toolCalls && (row.msg.toolCalls as ChatToolTrace[]).length">
@@ -562,7 +595,7 @@ function formatTime(iso: string): string {
 						</div>
 						<!-- 逐字渲染 -->
 						<div class="chat-bubble-content">
-							{{ streamContent }}<span class="chat-cursor">▌</span>
+							{{ streamContent }}<span class="chat-cursor">▌</span><div class="chat-ai-label">🏷️ AI 生成中 · 请核实后使用</div>
 						</div>
 					</div>
 
@@ -638,6 +671,16 @@ function formatTime(iso: string): string {
 						</button>
 					</div>
 					<div class="chat-input-foot">
+						<label v-if="weeklyPlanEnabled" class="chat-plan-deadline">可选截止日期
+							<input v-model="goalTargetDate" type="date" aria-label="目标截止日期" />
+						</label>
+						<button
+							v-if="weeklyPlanEnabled"
+							class="btn btn--mini btn--pink chat-plan-button"
+							type="button"
+							:disabled="!canSend"
+							@click="handleGeneratePlan()"
+						>规划目标</button>
 						<span class="chat-count" :class="{ over: inputText.length >= MSG_MAX }">
 							{{ inputText.length }}/{{ MSG_MAX }}
 						</span>

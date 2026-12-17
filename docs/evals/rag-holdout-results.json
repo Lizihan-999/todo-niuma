@@ -1,0 +1,145 @@
+{
+	"summary": {
+		"mode": "offline_local",
+		"fixtureVersion": "2026-09-25-holdout-a",
+		"storage": "PGlite in memory",
+		"embeddingModel": "offline_sparse_bm25",
+		"rerankModel": "offline_local_rerank",
+		"documents": 18,
+		"answerableQueries": 10,
+		"unanswerableQueries": 2,
+		"recallAt4": "10/10",
+		"oldEvidenceInContext": "8/10",
+		"newEvidenceInContext": "10/10",
+		"sourceNumbered": "10/10",
+		"unanswerableWithHits": "0/2",
+		"latencyP50Ms": 5,
+		"latencyP95Ms": 15,
+		"seedEmbeddingBatches": 0,
+		"queryEmbeddingCalls": 0,
+		"apiCalls": 0,
+		"rerankHttpStatuses": {}
+	},
+	"cases": [
+		{
+			"query": "林工负责哪个项目的验收？",
+			"expectedId": "xinghe-plan",
+			"retrievedIds": ["xinghe-plan", "beichen-plan", "xinghe-review"],
+			"recallAt4": true,
+			"oldEvidenceInContext": false,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 15
+		},
+		{
+			"query": "交通票据金额900元该找谁加签？",
+			"expectedId": "transport",
+			"retrievedIds": ["transport"],
+			"recallAt4": true,
+			"oldEvidenceInContext": false,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 6
+		},
+		{
+			"query": "出差住上海酒店一晚最多几元？",
+			"expectedId": "hotel",
+			"retrievedIds": ["hotel"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 6
+		},
+		{
+			"query": "加班吃饭可以报销多少？",
+			"expectedId": "meal",
+			"retrievedIds": ["meal"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 5
+		},
+		{
+			"query": "紧急出差回程后多久补手续？",
+			"expectedId": "urgent-trip",
+			"retrievedIds": ["urgent-trip"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 5
+		},
+		{
+			"query": "上线先观察多长时间再放量？",
+			"expectedId": "rollout",
+			"retrievedIds": ["rollout"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 5
+		},
+		{
+			"query": "日志多久会自动清除？",
+			"expectedId": "retention",
+			"retrievedIds": ["retention"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 5
+		},
+		{
+			"query": "问卷量目标是多少？",
+			"expectedId": "research",
+			"retrievedIds": ["research"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 5
+		},
+		{
+			"query": "代码库里能放生产凭据吗？",
+			"expectedId": "secrets",
+			"retrievedIds": ["secrets"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 4
+		},
+		{
+			"query": "周五安排什么运动？",
+			"expectedId": "exercise",
+			"retrievedIds": ["exercise"],
+			"recallAt4": true,
+			"oldEvidenceInContext": true,
+			"newEvidenceInContext": true,
+			"sourceNumbered": true,
+			"latencyMs": 5
+		},
+		{
+			"query": "员工停车费报销标准是多少？",
+			"expectedId": null,
+			"retrievedIds": [],
+			"recallAt4": false,
+			"oldEvidenceInContext": false,
+			"newEvidenceInContext": false,
+			"sourceNumbered": false,
+			"latencyMs": 5
+		},
+		{
+			"query": "客户服务电话号码是什么？",
+			"expectedId": null,
+			"retrievedIds": [],
+			"recallAt4": false,
+			"oldEvidenceInContext": false,
+			"newEvidenceInContext": false,
+			"sourceNumbered": false,
+			"latencyMs": 5
+		}
+	]
+}

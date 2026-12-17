@@ -1,0 +1,31 @@
+{
+  "ai-lab-mechanical-guard": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node --no-warnings ./hooks/pre_tool_guard.mjs --event=SessionStart",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node --no-warnings ./hooks/pre_tool_guard.mjs --event=PreToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node --no-warnings ./hooks/pre_tool_guard.mjs --event=Stop",
+        "timeout": 10
+      }
+    ]
+  }
+}

@@ -49,7 +49,8 @@ export class MicRecorder {
 		try {
 			const Ctx =
 				window.AudioContext ||
-				(window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+				(window as unknown as { webkitAudioContext: typeof AudioContext })
+					.webkitAudioContext;
 			this.audioContext = new Ctx();
 			this.inputSampleRate = this.audioContext.sampleRate;
 			this.source = this.audioContext.createMediaStreamSource(this.stream);
@@ -92,7 +93,9 @@ export class MicRecorder {
 		this.source?.disconnect();
 		this.processor = null;
 		this.source = null;
-		this.stream?.getTracks().forEach((track) => track.stop());
+		this.stream?.getTracks().forEach((track) => {
+			track.stop();
+		});
 		this.stream = null;
 		if (this.audioContext && this.audioContext.state !== 'closed') {
 			await this.audioContext.close().catch(() => {});
@@ -106,10 +109,12 @@ export class MicRecorder {
 /** 当前环境是否具备录音条件（不支持时前端直接隐藏/禁用麦克风按钮，绝不抛错） */
 export function isMicSupported(): boolean {
 	if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-	if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') return false;
+	if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function')
+		return false;
 	const hasCtx =
 		typeof window.AudioContext === 'function' ||
-		typeof (window as unknown as { webkitAudioContext?: unknown }).webkitAudioContext === 'function';
+		typeof (window as unknown as { webkitAudioContext?: unknown }).webkitAudioContext ===
+			'function';
 	return hasCtx && typeof window.btoa === 'function';
 }
 

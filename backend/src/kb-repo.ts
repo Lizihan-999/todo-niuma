@@ -194,11 +194,7 @@ export class KbRepo {
 	 * 余弦距离 <=> 升序，用户隔离在 SQL 层；跳过无向量条目。
 	 * 不带距离阈值——阈值交给上层 hybrid 管线（HYBRID_DIST_MAX 单一真相源）。
 	 */
-	async searchCandidates(
-		userId: string,
-		queryVec: number[],
-		n: number,
-	): Promise<KbCandidate[]> {
+	async searchCandidates(userId: string, queryVec: number[], n: number): Promise<KbCandidate[]> {
 		const literal = vectorLiteral(queryVec);
 		const rows = (await withRetry(
 			(sql) => sql`

@@ -29,6 +29,8 @@ const SettingsPanel = defineAsyncComponent(() => import('@/components/SettingsPa
 const KbPanel = defineAsyncComponent(() => import('@/components/KbPanel.vue'));
 // 军师陪聊：同款懒加载独立 chunk
 const ChatPanel = defineAsyncComponent(() => import('@/components/ChatPanel.vue'));
+// 目标执行助手：今日聚焦三件事 / 阻塞记录 / 每周复盘
+const ExecutionAssistantPanel = defineAsyncComponent(() => import('@/components/ExecutionAssistantPanel.vue'));
 
 
 const {
@@ -81,6 +83,7 @@ const showAiPanel = ref(false);
 const showSettings = ref(false);
 const showKb = ref(false);
 const showChat = ref(false);
+const showExecAssistant = ref(false);
 
 const toastMessage = ref('');
 const toastKey = ref(0);
@@ -119,6 +122,7 @@ function resetAllViews(): void {
 	showSettings.value = false;
 	showKb.value = false;
 	showChat.value = false;
+	showExecAssistant.value = false;
 	clearChat();
 	// 修复轮 C8（M6）：语音单例复位——中止在途转写请求并作废其结果，上一账号的转写不得写给下一账号
 	resetVoice();
@@ -441,6 +445,14 @@ async function handleRemoveTag(id: string): Promise<void> {
 						>
 							军师陪聊 💬
 						</button>
+						<button
+							class="btn btn--mini btn--yellow"
+							type="button"
+							:aria-expanded="showExecAssistant"
+							@click="showExecAssistant = !showExecAssistant"
+						>
+							今日聚焦 🎯
+						</button>
 						<button class="btn btn--mini btn--pink" type="button" @click="handleLogout()">
 							下班打卡 🏃
 						</button>
@@ -550,6 +562,16 @@ async function handleRemoveTag(id: string): Promise<void> {
 				@error="showToast($event)"
 				@unauthorized="sessionExpired()"
 				@open-settings="showSettings = true"
+				@tasks-changed="void refreshTasks().catch(() => {})"
+			/>
+			<!-- P1：AI 目标执行助手（今日三件事 / 阻塞原因 / 每周复盘） -->
+			<ExecutionAssistantPanel
+				v-if="showExecAssistant"
+				:tasks="tasks"
+				@close="showExecAssistant = false"
+				@saved="showToast($event)"
+				@error="showToast($event)"
+				@unauthorized="sessionExpired()"
 			/>
 		</template>
 	</div>
