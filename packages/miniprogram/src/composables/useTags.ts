@@ -6,13 +6,13 @@ function messageOf(err: unknown): string {
   return err instanceof Error && err.message ? err.message : '标签操作翻车了';
 }
 
-export function useTags() {
-  const tags = ref<Tag[]>([]);
-  const loading = ref(false);
-  const error = ref('');
-  const activeTagId = ref<string | undefined>(undefined);
+const tags = ref<Tag[]>([]);
+const loading = ref(false);
+const error = ref('');
+const activeTagId = ref<string | undefined>(undefined);
+let fetchSeq = 0;
 
-  let fetchSeq = 0;
+export function useTags() {
 
   async function fetchTags(): Promise<void> {
     const seq = ++fetchSeq;

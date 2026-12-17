@@ -47,3 +47,11 @@ export function isUnread(sessionId: string, lastActiveAt: string): boolean {
   if (!seen) return true;
   return lastActiveAt > seen;
 }
+
+export function clearChatRead(): void {
+  try {
+    uni.removeStorageSync(STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}

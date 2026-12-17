@@ -32,19 +32,18 @@ export function parseSSEChunk(buffer: string): { frames: SSEFrame[]; remaining: 
 	const remaining = parts.pop() ?? '';
 	for (const part of parts) {
 		if (!part.trim()) continue;
-		// 注释心跳 `: ping` 跳过
-		if (part.startsWith(':')) continue;
 		let event: string | undefined;
 		const dataLines: string[] = [];
 		for (const rawLine of part.split(/\r?\n/)) {
 			// 修复轮 C9：再剥一层残留的尾部 \r（帧界正则未覆盖的孤行场景）
 			const line = rawLine.replace(/\r$/, '');
+			if (line === '' || line.startsWith(':')) continue;
 			if (line.startsWith('event:')) {
 				event = line.slice(6).trim();
 			} else if (line.startsWith('data:')) {
 				dataLines.push(line.slice(5).trimStart());
 			}
-			// 其余行（id: / retry: / 注释）忽略
+			// 其余行（id: / retry:）忽略
 		}
 		if (dataLines.length > 0) {
 			frames.push({ event, data: dataLines.join('\n') });

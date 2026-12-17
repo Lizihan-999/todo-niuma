@@ -190,30 +190,61 @@ function basenameOf(path: string): string {
 
 function pickDocFile(): Promise<PickedFile | null> {
   return new Promise((resolve, reject) => {
-    uni.chooseFile({
-      count: 1,
-      type: 'all',
-      extension: DOC_EXTENSIONS,
-      success: (res) => {
-        const paths = Array.isArray(res.tempFilePaths) ? res.tempFilePaths : [res.tempFilePaths];
-        const files = Array.isArray(res.tempFiles) ? res.tempFiles : [res.tempFiles];
-        const first = files[0] as unknown as { path?: string; name?: string; size?: number } | undefined;
-        const path = first?.path ?? paths[0];
-        if (!path) {
-          resolve(null);
-          return;
-        }
-        resolve({ path, name: first?.name ?? basenameOf(path), size: first?.size ?? 0 });
-      },
-      fail: (err) => {
-        const msg = (err as { errMsg?: string })?.errMsg ?? '';
-        if (msg.includes('cancel')) {
-          resolve(null);
-          return;
-        }
-        reject(new Error(msg || '选文件翻车了'));
-      },
-    });
+    const normalizeFiles = (res: {
+      tempFilePaths?: string[] | string;
+      tempFiles?: Array<{ path?: string; name?: string; size?: number }> | { path?: string; name?: string; size?: number };
+    }): void => {
+      const paths = Array.isArray(res.tempFilePaths)
+        ? res.tempFilePaths
+        : res.tempFilePaths
+          ? [res.tempFilePaths]
+          : [];
+      const files = Array.isArray(res.tempFiles)
+        ? res.tempFiles
+        : res.tempFiles
+          ? [res.tempFiles]
+          : [];
+      const first = files[0];
+      const path = first?.path ?? paths[0];
+      if (!path) {
+        resolve(null);
+        return;
+      }
+      resolve({ path, name: first?.name ?? basenameOf(path), size: first?.size ?? 0 });
+    };
+    const handleFail = (err: unknown): void => {
+      const msg = (err as { errMsg?: string })?.errMsg ?? '';
+      if (msg.includes('cancel')) {
+        resolve(null);
+        return;
+      }
+      reject(new Error(msg || '选文件翻车了'));
+    };
+
+    const wxRuntime = (globalThis as { wx?: { chooseMessageFile?: (opts: Record<string, unknown>) => void } }).wx;
+    if (wxRuntime && typeof wxRuntime.chooseMessageFile === 'function') {
+      wxRuntime.chooseMessageFile({
+        count: 1,
+        type: 'file',
+        extension: DOC_EXTENSIONS,
+        success: normalizeFiles,
+        fail: handleFail,
+      });
+      return;
+    }
+
+    if (typeof uni.chooseFile === 'function') {
+      uni.chooseFile({
+        count: 1,
+        type: 'all',
+        extension: DOC_EXTENSIONS,
+        success: normalizeFiles,
+        fail: handleFail,
+      });
+      return;
+    }
+
+    reject(new Error('当前运行环境不支持文档选择'));
   });
 }
 

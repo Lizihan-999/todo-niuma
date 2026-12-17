@@ -34,15 +34,19 @@ export type PrivacyResolve = (result: PrivacyResolveResult) => void;
  * 小程序打不开站外链接，弹窗里只能展示 + 复制到剪贴板。
  * 上线前跟 App.vue 的 BASE_URL 一起换成正式域名。
  */
-export const PRIVACY_POLICY_URL = 'https://api.your-domain.com/privacy';
+const ENV_API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/+$/, '');
+const ENV_PRIVACY_URL = (import.meta.env.VITE_PRIVACY_POLICY_URL as string | undefined)?.trim();
+
+export const PRIVACY_POLICY_URL =
+  ENV_PRIVACY_URL || (ENV_API_BASE ? `${ENV_API_BASE}/privacy` : 'http://localhost:3301/privacy');
 
 /** Spec 5.2 要求声明的收集范围，弹窗里逐条摊开给用户看 */
 export const PRIVACY_COLLECTS: string[] = [
   '账号信息（用户名、昵称、头像）',
-  '任务数据（标题、描述、完成情况）',
-  '聊天记录（与 AI 助手的对话内容）',
-  'AI 密钥（加密后存放，仅用于调用模型）',
-  '微信 openid（仅用于识别你的微信身份）',
+  '任务与执行记录（标题、描述、完成与阻塞原因）',
+  '聊天、长期记忆与知识库文档（仅用于助手推理与检索）',
+  'AI 密钥（加密后存放，仅用于代理调用模型）',
+  '微信 openid（仅用于识别你的微信身份，可解除绑定或注销删除）',
 ];
 
 const visible = ref(false);

@@ -1,3 +1,4 @@
+import { accumulateUsage, newClientTurnId } from '@todo/api-core';
 import { ref } from 'vue';
 
 import {
@@ -53,9 +54,12 @@ const { stamp, isCurrent, bump } = createGeneration();
 
 /** 在途 SSE 请求的取消句柄：clear()（账号切换/登出）时 abort，立刻止损不再读流 */
 let streamAbort: AbortController | null = null;
+let pendingTurn: { id: string; message: string; model?: string; sessionId: string | null } | null =
+	null;
 
 /** 账号切换/登出清零：中止在途请求 + 推进代际使晚到结果作废 */
 function clear(): void {
+	pendingTurn = null;
 	streamAbort?.abort();
 	streamAbort = null;
 	bump();
@@ -75,24 +79,42 @@ function clear(): void {
 	careFetched = false;
 	// C10-2：登出/切号清零记忆，杜绝跨账号残留
 	memories.value = [];
+	clearEpoch += 1;
+	sessionsFetchSeq += 1;
+	selectSessionSeq += 1;
 }
+
+let clearEpoch = 0;
+let sessionsFetchSeq = 0;
+let selectSessionSeq = 0;
 
 /* ---------------- 会话管理 ---------------- */
 
-async function fetchSessions(): Promise<void> {
+async function fetchSessions(opts: { preserveError?: boolean } = {}): Promise<void> {
+	const epoch = clearEpoch;
+	const seq = ++sessionsFetchSeq;
 	loadingSessions.value = true;
-	error.value = '';
+	if (!opts.preserveError) error.value = '';
 	try {
-		sessions.value = await chatApi.listSessions();
+		const list = await chatApi.listSessions();
+		if (epoch !== clearEpoch || seq !== sessionsFetchSeq) return;
+		sessions.value = list;
 	} catch (err) {
-		error.value = err instanceof Error ? err.message : '会话列表拉取翻车';
+		if (epoch !== clearEpoch || seq !== sessionsFetchSeq) return;
+		if (!opts.preserveError) {
+			error.value = err instanceof Error ? err.message : '会话列表拉取翻车';
+		}
 		throw err;
 	} finally {
-		loadingSessions.value = false;
+		if (epoch === clearEpoch && seq === sessionsFetchSeq) {
+			loadingSessions.value = false;
+		}
 	}
 }
 
 async function selectSession(id: string): Promise<void> {
+	const epoch = clearEpoch;
+	const seq = ++selectSessionSeq;
 	currentSessionId.value = id;
 	loadingMessages.value = true;
 	error.value = '';
@@ -102,24 +124,31 @@ async function selectSession(id: string): Promise<void> {
 	sessionUsage.value = null;
 	try {
 		const data = await chatApi.getSession(id);
+		if (epoch !== clearEpoch || seq !== selectSessionSeq) return;
 		messages.value = data.messages;
 		// 四期阶段7：切换会话直接吃后端聚合好的累计 token（加性字段，缺失按 0 计）
 		sessionUsage.value = {
+			...data.usage,
 			tokensIn: data.usage?.tokensIn ?? 0,
 			tokensOut: data.usage?.tokensOut ?? 0,
 		};
 		// 上一会话「最近一轮」的 usage 不属于本会话，清零避免 token/费用串台
 		usage.value = null;
 	} catch (err) {
+		if (epoch !== clearEpoch || seq !== selectSessionSeq) return;
 		error.value = err instanceof Error ? err.message : '消息加载翻车';
 		throw err;
 	} finally {
-		loadingMessages.value = false;
+		if (epoch === clearEpoch && seq === selectSessionSeq) {
+			loadingMessages.value = false;
+		}
 	}
 }
 
 async function removeSession(id: string): Promise<void> {
+	const epoch = clearEpoch;
 	await chatApi.deleteSession(id);
+	if (epoch !== clearEpoch) return;
 	sessions.value = sessions.value.filter((s) => s.id !== id);
 	if (currentSessionId.value === id) {
 		currentSessionId.value = null;
@@ -219,7 +248,11 @@ function handleFrame(frame: SSEFrame, gen: number): 'continue' | 'done' | 'error
 			// tool_start / tool_result 事件
 			toolEvents.value = [
 				...toolEvents.value,
-				{ type: payload.type ?? 'tool_start', name: payload.name ?? '', brief: payload.brief ?? '' },
+				{
+					type: payload.type ?? 'tool_start',
+					name: payload.name ?? '',
+					brief: payload.brief ?? '',
+				},
 			];
 			return 'continue';
 		}
@@ -231,7 +264,9 @@ function handleFrame(frame: SSEFrame, gen: number): 'continue' | 'done' | 'error
 			const u = payload.usage as ChatUsage | undefined;
 
 			// 将流式内容落为正式消息；修复轮 C9（M3-frontend）：最终内容为空则用兜底文案，绝不渲染空气泡
-			const finalContent = streamContent.value.trim() ? streamContent.value : EMPTY_REPLY_FALLBACK;
+			const finalContent = streamContent.value.trim()
+				? streamContent.value
+				: EMPTY_REPLY_FALLBACK;
 			messages.value = [
 				...messages.value,
 				{
@@ -248,12 +283,8 @@ function handleFrame(frame: SSEFrame, gen: number): 'continue' | 'done' | 'error
 			if (u) {
 				usage.value = u;
 				// 四期阶段7：本轮 usage 增量累加到会话累计（与后端 SUM 同口径：只算 assistant 轮）
-				// C10-1：model 从 done 帧带回，本轮无 model 则沿用上一次（避免闪烁）
-				sessionUsage.value = {
-					tokensIn: (sessionUsage.value?.tokensIn ?? 0) + (u.prompt_tokens ?? 0),
-					tokensOut: (sessionUsage.value?.tokensOut ?? 0) + (u.completion_tokens ?? 0),
-					model: u.model ?? sessionUsage.value?.model,
-				};
+				// 保留每轮的模型明细，不把历史用量归到本轮模型。
+				sessionUsage.value = accumulateUsage(sessionUsage.value, u);
 			}
 			streaming.value = false;
 			return 'done';
@@ -261,7 +292,10 @@ function handleFrame(frame: SSEFrame, gen: number): 'continue' | 'done' | 'error
 
 		if (frame.event === 'error') {
 			// 修复轮 C9（M5）：保留后端 code，交由 send() 抛结构化 ChatStreamError、面板 classifyAiError 统一分流
-			const message = typeof payload.error === 'string' && payload.error !== '' ? payload.error : '军师翻车了';
+			const message =
+				typeof payload.error === 'string' && payload.error !== ''
+					? payload.error
+					: '军师翻车了';
 			const code = typeof payload.code === 'string' ? payload.code : undefined;
 			// 修复轮 C9（M4 输入/内容保全）：已流出的文字固化为一条 assistant 消息而非清空——
 			// 出错时后端尚未落库，刷新后这条会消失，文案里明确提示
@@ -280,7 +314,10 @@ function handleFrame(frame: SSEFrame, gen: number): 'continue' | 'done' | 'error
 			streaming.value = false;
 			streamContent.value = '';
 			toolEvents.value = [];
-			lastFrameError = code === undefined ? new ChatStreamError(message) : new ChatStreamError(message, code);
+			lastFrameError =
+				code === undefined
+					? new ChatStreamError(message)
+					: new ChatStreamError(message, code);
 			return 'error';
 		}
 
@@ -304,7 +341,15 @@ function handleFrame(frame: SSEFrame, gen: number): 'continue' | 'done' | 'error
  * 修复轮 C9：抛错即失败——调用方据此保全输入框文本，成功 resolve 才清空。
  */
 async function send(message: string, model?: string): Promise<void> {
-	if (!message.trim()) return;
+	if (!message.trim() || streaming.value) return;
+	const sessionIdAtSubmit = currentSessionId.value;
+	const clientTurnId =
+		pendingTurn?.message === message &&
+		pendingTurn.model === model &&
+		pendingTurn.sessionId === sessionIdAtSubmit
+			? pendingTurn.id
+			: newClientTurnId();
+	pendingTurn = { id: clientTurnId, message, model, sessionId: sessionIdAtSubmit };
 
 	const gen = stamp();
 	error.value = '';
@@ -334,6 +379,7 @@ async function send(message: string, model?: string): Promise<void> {
 				sessionId: currentSessionId.value ?? undefined,
 				message,
 				model,
+				clientTurnId,
 			},
 			controller.signal,
 		);
@@ -348,7 +394,10 @@ async function send(message: string, model?: string): Promise<void> {
 		// JSON 模式（AGENT_STREAM=off）：直接解析完整响应
 		if (ct.includes('application/json')) {
 			const json = (await res.json()) as ChatJsonReply;
-			if (!isCurrent(gen)) { streaming.value = false; return; }
+			if (!isCurrent(gen)) {
+				streaming.value = false;
+				return;
+			}
 			messages.value = [
 				...messages.value,
 				{
@@ -363,16 +412,13 @@ async function send(message: string, model?: string): Promise<void> {
 			if (json.usage) {
 				usage.value = json.usage;
 				// 四期阶段7：JSON 模式（AGENT_STREAM=off）同样累加会话累计
-				// C10-1：同样带上 model，本轮无则沿用上一次
-				sessionUsage.value = {
-					tokensIn: (sessionUsage.value?.tokensIn ?? 0) + (json.usage.prompt_tokens ?? 0),
-					tokensOut: (sessionUsage.value?.tokensOut ?? 0) + (json.usage.completion_tokens ?? 0),
-					model: json.usage.model ?? sessionUsage.value?.model,
-				};
+				// JSON 模式使用相同的分模型累计口径。
+				sessionUsage.value = accumulateUsage(sessionUsage.value, json.usage);
 			}
 			streaming.value = false;
+			pendingTurn = null;
 			// 刷新会话列表
-			void fetchSessions().catch(() => {});
+			void fetchSessions({ preserveError: true }).catch(() => {});
 			return;
 		}
 
@@ -404,13 +450,14 @@ async function send(message: string, model?: string): Promise<void> {
 			for (const frame of frames) {
 				const result = handleFrame(frame, gen);
 				if (result === 'done') {
-					void fetchSessions().catch(() => {});
+					pendingTurn = null;
+					void fetchSessions({ preserveError: true }).catch(() => {});
 					return;
 				}
 				if (result === 'error') {
 					// 修复轮 C9（M5）：error 帧不再静默 return——抛结构化错误（带 code），
 					// 与流前 HTTP 错误共用面板 classifyAiError 分流；已流出文字已在 handleFrame 内固化
-					void fetchSessions().catch(() => {});
+					void fetchSessions({ preserveError: true }).catch(() => {});
 					throw lastFrameError ?? new ChatStreamError(error.value || '军师翻车了');
 				}
 			}
@@ -419,6 +466,22 @@ async function send(message: string, model?: string): Promise<void> {
 		// 流正常结束但未收到 done 帧（断流）：以服务端消息为准重载
 		if (isCurrent(gen) && streaming.value) {
 			streaming.value = false;
+			try {
+				const turn = await chatApi.getTurn(clientTurnId);
+				if (isCurrent(gen) && turn.status === 'completed' && turn.result) {
+					pendingTurn = null;
+					await selectSession(turn.result.sessionId);
+					void fetchSessions({ preserveError: true }).catch(() => {});
+					return;
+				}
+				if (isCurrent(gen) && turn.status === 'failed') pendingTurn = null;
+				if (isCurrent(gen) && turn.status === 'outcome_unknown')
+					error.value = '回合结果暂时无法核实，请勿重复发送相同操作';
+			} catch (lookupErr) {
+				if ((lookupErr as { status?: number })?.status === 404) {
+					pendingTurn = null;
+				}
+			}
 			if (currentSessionId.value) {
 				try {
 					const data = await chatApi.getSession(currentSessionId.value);
@@ -426,18 +489,37 @@ async function send(message: string, model?: string): Promise<void> {
 						messages.value = data.messages;
 						// 四期阶段7：断流重载时以后端 SUM 为准校正累计 token
 						sessionUsage.value = {
+							...data.usage,
 							tokensIn: data.usage?.tokensIn ?? 0,
 							tokensOut: data.usage?.tokensOut ?? 0,
 						};
 					}
-				} catch { /* 重载失败静默 */ }
+				} catch {
+					/* 重载失败静默 */
+				}
 			}
-			void fetchSessions().catch(() => {});
+			void fetchSessions({ preserveError: true }).catch(() => {});
 		}
 	} catch (err) {
 		if (!isCurrent(gen)) return;
 		streamAbort = null;
 		streaming.value = false;
+		try {
+			const turn = await chatApi.getTurn(clientTurnId);
+			if (isCurrent(gen) && turn.status === 'completed' && turn.result) {
+				pendingTurn = null;
+				await selectSession(turn.result.sessionId);
+				void fetchSessions({ preserveError: true }).catch(() => {});
+				return;
+			}
+			if (turn.status === 'outcome_unknown')
+				error.value = '回合结果无法核实，请检查任务和记忆后再操作';
+			if (turn.status === 'failed') pendingTurn = null;
+		} catch (lookupErr) {
+			if ((lookupErr as { status?: number })?.status === 404) {
+				pendingTurn = null;
+			}
+		}
 		if (err instanceof ChatStreamError) {
 			// error 帧：handleFrame 已固化 streamContent 并写好 error.value，直接上抛给面板分流
 			toolEvents.value = [];
@@ -490,7 +572,6 @@ async function loadCare(): Promise<void> {
 function dismissCare(): void {
 	care.value = null;
 }
-
 
 /* ---------------- C10-2：记忆管理（纳入代际守卫） ---------------- */
 

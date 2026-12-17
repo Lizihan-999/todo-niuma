@@ -50,7 +50,9 @@ function withTimeout(outerSignal?: AbortSignal): AbortSignal {
 /** 把错误响应体归一为 ApiError：优先透传后端 { error, code }，缺失则回落默认文案 */
 function toApiError(data: unknown, status: number): ApiError {
 	const message =
-		data !== null && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string'
+		data !== null &&
+		typeof data === 'object' &&
+		typeof (data as { error?: unknown }).error === 'string'
 			? ((data as { error: string }).error as string)
 			: `请求翻车了（${status}）`;
 	// 业务码（AI_KEY_REQUIRED / AI_KEY_INVALID 等）从响应体透传，供上层分流处理
@@ -193,7 +195,10 @@ configureApiClient(new FetchAdapter(), '');
  */
 export const aiApi = {
 	...coreAiApi,
-	transcribe(input: { audio: string; model?: string }, signal?: AbortSignal): Promise<AiTranscribeResult> {
+	transcribe(
+		input: { audio: string; model?: string },
+		signal?: AbortSignal,
+	): Promise<AiTranscribeResult> {
 		return coreRequest<AiTranscribeResult>(
 			'/api/ai/transcribe',
 			{
@@ -256,10 +261,23 @@ export type {
 	ChatUsage,
 	ChatSendInput,
 	ChatJsonReply,
+	PlanStatus,
+	PlanItem,
+	ApprovedPlanItem,
+	PlanView,
+	PlanDecisionItem,
 	CareStats,
 	CarePayload,
 	CareResponse,
 	SessionUsage,
 	ChatSessionDetail,
 	UserMemory,
+	FeedbackCategory,
+	AiUsageSummary,
+	BlockerReasonCode,
+	TaskExecutionLog,
+	TodayFocusResult,
+	PlanDiagnosis,
+	WeeklyReviewResult,
+	AgentSkillSummary,
 } from '@todo/api-core';

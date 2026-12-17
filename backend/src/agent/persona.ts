@@ -47,10 +47,12 @@ export interface AgentSystemParts {
 	kbContext?: string;
 	/** 画像记忆段（若干行），空串/缺省不拼 */
 	memoryContext?: string;
+	/** 渐进式披露技能目录/已激活 SOP 段，空串/缺省不拼 */
+	skillsContext?: string;
 }
 
 /**
- * 装配 Agent system 提示词：人设主体 + 可选称呼 + 数据围栏内的记忆/知识库段。
+ * 装配 Agent system 提示词：人设主体 + 可选称呼 + 技能目录 + 数据围栏内的记忆/知识库段。
  * 缺省段不拼接，绝不出现空围栏。
  */
 export function buildAgentSystem(parts: AgentSystemParts = {}): string {
@@ -58,6 +60,10 @@ export function buildAgentSystem(parts: AgentSystemParts = {}): string {
 	const name = parts.userName?.trim();
 	if (name && name !== '') {
 		sections.push(`主人称呼：${name}，日常就叫 ta「主人」。`);
+	}
+	const skills = parts.skillsContext?.trim();
+	if (skills && skills !== '') {
+		sections.push(skills);
 	}
 	const memory = parts.memoryContext?.trim();
 	if (memory && memory !== '') {

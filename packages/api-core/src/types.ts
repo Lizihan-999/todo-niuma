@@ -180,6 +180,8 @@ export interface ChatToolTrace {
 }
 
 export interface ChatUsage {
+	byModel?: Record<string, { prompt_tokens: number; completion_tokens: number }>;
+	usageComplete?: boolean;
 	prompt_tokens: number;
 	completion_tokens: number;
 	/** C10-1 加性：末轮实际使用的模型 id（后端 done 帧 / JSON 模式均携带） */
@@ -190,6 +192,74 @@ export interface ChatSendInput {
 	sessionId?: string;
 	message: string;
 	model?: string;
+	clientTurnId?: string;
+}
+
+export interface ChatTurnView {
+	clientTurnId: string;
+	sessionId: string | null;
+	status: 'running' | 'failed' | 'completed' | 'outcome_unknown';
+	result: ChatJsonReply | null;
+	errorCode: string | null;
+}
+
+export type PlanStatus =
+	| 'generating'
+	| 'awaiting_approval'
+	| 'executing'
+	| 'failed'
+	| 'completed'
+	| 'rejected';
+
+export interface PlanItem {
+	id: string;
+	title: string;
+	priority: 'low' | 'medium' | 'high';
+	dueDate?: string;
+	description?: string;
+	phaseId?: string;
+	phaseTitle?: string;
+}
+
+export interface ApprovedPlanItem extends PlanItem {
+	taskId: string;
+}
+
+export interface PlanView {
+	runId: string;
+	kind: 'goal' | 'weekly_legacy';
+	sessionId: string | null;
+	goal: string;
+	model: string;
+	weekStart: string | null;
+	targetDate: string | null;
+	draftVersion: number;
+	progress: Array<{
+		itemId: string;
+		taskId: string;
+		phaseId: string | null;
+		created: boolean;
+		completed: boolean;
+		missing: boolean;
+	}>;
+	status: PlanStatus;
+	draft: PlanItem[] | null;
+	approved: ApprovedPlanItem[] | null;
+	createdTaskIds: string[];
+	leaseExpiresAt: string | null;
+	errorCode: string | null;
+	errorMessage: string | null;
+	createdAt: string;
+	updatedAt: string;
+}
+
+export interface PlanDecisionItem {
+	id: string;
+	selected: boolean;
+	title: string;
+	priority: 'low' | 'medium' | 'high';
+	dueDate?: string | null;
+	description?: string;
 }
 
 /** JSON 模式（AGENT_STREAM=off）完整响应 */
@@ -225,6 +295,8 @@ export interface CareResponse {
 
 /** 四期阶段7：会话累计 token 用量 */
 export interface SessionUsage {
+	byModel?: Record<string, { prompt_tokens: number; completion_tokens: number }>;
+	usageComplete?: boolean;
 	tokensIn: number;
 	tokensOut: number;
 	/** C10-1 加性：本轮实际模型 id */
@@ -251,4 +323,119 @@ export interface UserMemory {
 	content: string;
 	confidence: number | null;
 	createdAt: string;
+}
+
+/* ---------------- 上线合规、费用与执行助手 ---------------- */
+
+export type FeedbackCategory = 'bug' | 'ai_quality' | 'feature' | 'privacy' | 'other';
+
+export interface UserFeedbackItem {
+	id: string;
+	category: FeedbackCategory;
+	content: string;
+	createdAt: string;
+}
+
+export interface AiUsageSummary {
+	todayDay: string;
+	limits: {
+		dailyChatLimit: number;
+		dailyPlanLimit: number;
+		userDailyBudgetFen: number;
+		maxToolCallsPerTurn: number;
+	};
+	usedToday: {
+		chatCalls: number;
+		planCalls: number;
+		sharedChatCalls: number;
+		sharedPlanCalls: number;
+		tokensIn: number;
+		tokensOut: number;
+		costFen: number;
+	};
+	remainingSharedQuota: {
+		chatCalls: number;
+		planCalls: number;
+		userBudgetFen: number;
+	};
+	byFeature: Array<{ feature: string; calls: number; costFen: number }>;
+}
+
+export type BlockerReasonCode =
+	| 'too_big'
+	| 'blocked'
+	| 'time_conflict'
+	| 'low_energy'
+	| 'unclear'
+	| 'other';
+
+export interface TaskExecutionLog {
+	id: string;
+	taskId: string;
+	reasonCode: BlockerReasonCode;
+	note?: string;
+	day: string;
+	createdAt: string;
+}
+
+export interface TodayFocusResult {
+	today: string;
+	items: Array<{
+		taskId: string;
+		title: string;
+		priority: string;
+		reason: string;
+		nextStep: string;
+	}>;
+	summary: string;
+	degraded: boolean;
+	aiGenerated: boolean;
+}
+
+export interface PlanDiagnosis {
+	runId: string;
+	kind: 'goal' | 'weekly_legacy';
+	status: PlanStatus;
+	targetDate: string | null;
+	daysRemaining: number | null;
+	totalItems: number;
+	completedItems: number;
+	missingItems: number;
+	overdueItems: number;
+	completionRate: number;
+	riskLevel: 'on_track' | 'at_risk' | 'delayed';
+	phases: Array<{
+		phaseId: string | null;
+		title: string;
+		total: number;
+		done: number;
+		overdue: number;
+		missing: number;
+	}>;
+	blockers: TaskExecutionLog[];
+}
+
+export interface WeeklyReviewResult {
+	periodStart: string;
+	periodEnd: string;
+	stats: {
+		completedOnce: number;
+		dailyCheckins: number;
+		activePlans: number;
+		blockersLogged: number;
+	};
+	highlights: string[];
+	blockerInsights: string[];
+	nextWeekFocus: string[];
+	summary: string;
+	degraded: boolean;
+	aiGenerated: boolean;
+}
+
+export interface AgentSkillSummary {
+	id: string;
+	name: string;
+	description: string;
+	triggers: string[];
+	recommendedTools: string[];
 }

@@ -8,7 +8,8 @@
 		"dev:h5": "uni",
 		"build:h5": "uni build",
 		"typecheck": "vue-tsc --noEmit",
-		"upload": "miniprogram-ci upload --pp ./dist/build/mp-weixin --pkp ./private.key --appid $npm_config_appid --uv $npm_package_version"
+		"upload": "miniprogram-ci upload --pp ./dist/build/mp-weixin --pkp ./private.key --appid $npm_config_appid --uv $npm_package_version",
+		"test": "node --import tsx --test tests/*.test.ts"
 	},
 	"dependencies": {
 		"@todo/shared": "workspace:*",

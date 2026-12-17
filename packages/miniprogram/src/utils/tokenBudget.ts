@@ -133,3 +133,26 @@ export function formatTokens(count: number): string {
   if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
   return String(Math.round(n));
 }
+
+/** 分模型累计估算；历史未知部分单独兜底，绝不套用末轮模型。 */
+export function estimateSessionCost(usage: {
+  tokensIn: number; tokensOut: number; usageComplete?: boolean;
+  byModel?: Record<string, { prompt_tokens: number; completion_tokens: number }>;
+}): CostEstimate {
+  const parts = Object.entries(usage.byModel ?? {}).map(([model, part]) => estimateCost(part.prompt_tokens, part.completion_tokens, model));
+  const knownIn = parts.reduce((n, p) => n + p.tokensIn, 0);
+  const knownOut = parts.reduce((n, p) => n + p.tokensOut, 0);
+  const unknownIn = Math.max(0, usage.tokensIn - knownIn);
+  const unknownOut = Math.max(0, usage.tokensOut - knownOut);
+  if (unknownIn || unknownOut) parts.push(estimateCost(unknownIn, unknownOut, 'unknown-history'));
+  const inputCny = parts.reduce((n, p) => n + p.inputCny, 0);
+  const outputCny = parts.reduce((n, p) => n + p.outputCny, 0);
+  return {
+    cny: inputCny + outputCny, inputCny, outputCny,
+    tokensIn: usage.tokensIn, tokensOut: usage.tokensOut,
+    model: usage.usageComplete === true ? '按实际模型分别计价' : '部分用量或模型未知',
+    inputPerK: usage.tokensIn ? inputCny * 1000 / usage.tokensIn : 0,
+    outputPerK: usage.tokensOut ? outputCny * 1000 / usage.tokensOut : 0,
+    estimated: true,
+  };
+}

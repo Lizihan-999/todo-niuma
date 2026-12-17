@@ -27,8 +27,28 @@ const STRIP_SELECTOR = [
 
 /** 块级元素：遇到这些标签在文本流里补一个段落分隔，避免正文黏成一坨 */
 const BLOCK_TAGS = new Set([
-	'P', 'DIV', 'SECTION', 'ARTICLE', 'LI', 'UL', 'OL', 'BLOCKQUOTE', 'PRE', 'TABLE',
-	'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BR', 'HR', 'FIGCAPTION', 'DD', 'DT',
+	'P',
+	'DIV',
+	'SECTION',
+	'ARTICLE',
+	'LI',
+	'UL',
+	'OL',
+	'BLOCKQUOTE',
+	'PRE',
+	'TABLE',
+	'TR',
+	'H1',
+	'H2',
+	'H3',
+	'H4',
+	'H5',
+	'H6',
+	'BR',
+	'HR',
+	'FIGCAPTION',
+	'DD',
+	'DT',
 ]);
 
 /**
@@ -78,7 +98,9 @@ export async function extractHtmlChunks(file: File): Promise<DocExtractResult> {
 	}
 
 	// 剔除干扰节点（就地移除，剩下的才是正文）
-	doc.querySelectorAll(STRIP_SELECTOR).forEach((el) => el.remove());
+	doc.querySelectorAll(STRIP_SELECTOR).forEach((el) => {
+		el.remove();
+	});
 
 	const body = doc.body ?? doc.documentElement;
 	const text = body ? collectText(body) : '';

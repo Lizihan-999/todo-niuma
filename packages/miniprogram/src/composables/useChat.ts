@@ -1,4 +1,5 @@
-﻿import { ref } from 'vue';
+import { accumulateUsage } from '@todo/api-core';
+import { ref } from 'vue';
 import {
   chatApi,
   processFrame,
@@ -15,7 +16,7 @@ import {
   type SSEFrame,
   type StreamHandle,
 } from '@todo/api-core';
-import { createGeneration } from '@/composables/generation';
+import { createGeneration } from './generation';
 
 /* ---------------- 状态 ---------------- */
 
@@ -38,9 +39,9 @@ const { stamp, isCurrent, bump } = createGeneration();
 let streamHandle: StreamHandle | null = null;
 
 function clear(): void {
+  bump();
   streamHandle?.abort();
   streamHandle = null;
-  bump();
   sessions.value = [];
   currentSessionId.value = null;
   messages.value = [];
@@ -60,19 +61,24 @@ function clear(): void {
 /* ---------------- 会话管理 ---------------- */
 
 async function fetchSessions(): Promise<void> {
+  const gen = stamp();
   loadingSessions.value = true;
   error.value = '';
   try {
-    sessions.value = await chatApi.listSessions();
+    const list = await chatApi.listSessions();
+    if (isCurrent(gen)) sessions.value = list;
   } catch (err) {
+    if (!isCurrent(gen)) return;
     error.value = err instanceof Error ? err.message : '会话列表拉取翻车';
     throw err;
   } finally {
-    loadingSessions.value = false;
+    if (isCurrent(gen)) loadingSessions.value = false;
   }
 }
 
 async function selectSession(id: string): Promise<void> {
+  stopStream();
+  const gen = stamp();
   currentSessionId.value = id;
   loadingMessages.value = true;
   error.value = '';
@@ -82,24 +88,30 @@ async function selectSession(id: string): Promise<void> {
   sessionUsage.value = null;
   try {
     const data = await chatApi.getSession(id);
+    if (!isCurrent(gen)) return;
     messages.value = data.messages;
     sessionUsage.value = {
+      ...data.usage,
       tokensIn: data.usage?.tokensIn ?? 0,
       tokensOut: data.usage?.tokensOut ?? 0,
     };
     usage.value = null;
   } catch (err) {
+    if (!isCurrent(gen)) return;
     error.value = err instanceof Error ? err.message : '消息加载翻车';
     throw err;
   } finally {
-    loadingMessages.value = false;
+    if (isCurrent(gen)) loadingMessages.value = false;
   }
 }
 
 async function removeSession(id: string): Promise<void> {
+  const gen = stamp();
   await chatApi.deleteSession(id);
+  if (!isCurrent(gen)) return;
   sessions.value = sessions.value.filter((s) => s.id !== id);
   if (currentSessionId.value === id) {
+    stopStream();
     currentSessionId.value = null;
     messages.value = [];
     streamContent.value = '';
@@ -109,7 +121,17 @@ async function removeSession(id: string): Promise<void> {
   }
 }
 
+function stopStream(): void {
+  bump();
+  streamHandle?.abort();
+  streamHandle = null;
+  streaming.value = false;
+  loadingMessages.value = false;
+  loadingSessions.value = false;
+}
+
 function newSession(): void {
+  stopStream();
   currentSessionId.value = null;
   messages.value = [];
   streamContent.value = '';
@@ -149,11 +171,7 @@ function handleFrame(frame: SSEFrame, gen: number): 'continue' | 'done' | 'error
       currentSessionId.value = evt.sessionId;
       if (evt.usage) {
         usage.value = evt.usage;
-        sessionUsage.value = {
-          tokensIn: (sessionUsage.value?.tokensIn ?? 0) + (evt.usage.prompt_tokens ?? 0),
-          tokensOut: (sessionUsage.value?.tokensOut ?? 0) + (evt.usage.completion_tokens ?? 0),
-          model: evt.usage.model ?? sessionUsage.value?.model,
-        };
+        sessionUsage.value = accumulateUsage(sessionUsage.value, evt.usage);
       }
       streaming.value = false;
       return 'done';
@@ -180,9 +198,10 @@ function handleFrame(frame: SSEFrame, gen: number): 'continue' | 'done' | 'error
   return 'continue';
 }
 
-function send(message: string, model?: string): Promise<void> {
+function send(message: string, model?: string, clientTurnId?: string): Promise<void> {
   if (!message.trim()) return Promise.resolve();
 
+  stopStream();
   const gen = stamp();
   error.value = '';
   streaming.value = true;
@@ -207,8 +226,10 @@ function send(message: string, model?: string): Promise<void> {
         sessionId: currentSessionId.value ?? undefined,
         message,
         model,
+		clientTurnId,
       },
       (frame) => {
+        if (!isCurrent(gen)) { resolve(); return; }
         const result = handleFrame(frame, gen);
         if (result === 'done') {
           streamHandle = null;
@@ -224,6 +245,7 @@ function send(message: string, model?: string): Promise<void> {
         if (!isCurrent(gen)) { resolve(); return; }
         streamHandle = null;
         streaming.value = false;
+        error.value = err.message;
         if (streamContent.value.trim()) {
           messages.value = [
             ...messages.value,

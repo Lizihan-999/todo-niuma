@@ -11,13 +11,13 @@ import { QueryClient } from '@tanstack/vue-query';
 export const queryClient = new QueryClient({
 	defaultOptions: {
 		queries: {
-			staleTime: 30_000,       // 30s 内认为数据新鲜，避免重复拉取
-			gcTime: 5 * 60_000,      // 5 分钟无订阅者后垃圾回收
-			retry: 1,                // 失败最多重试 1 次
+			staleTime: 30_000, // 30s 内认为数据新鲜，避免重复拉取
+			gcTime: 5 * 60_000, // 5 分钟无订阅者后垃圾回收
+			retry: 1, // 失败最多重试 1 次
 			refetchOnWindowFocus: true,
 		},
 		mutations: {
-			retry: 0,                // 变更操作不自动重试（幂等性不保证）
+			retry: 0, // 变更操作不自动重试（幂等性不保证）
 		},
 	},
 });

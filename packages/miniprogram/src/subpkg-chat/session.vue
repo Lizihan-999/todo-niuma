@@ -1,17 +1,20 @@
 <script setup lang="ts">
+import { accumulateUsage, newClientTurnId } from '@todo/api-core';
+
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { onLoad, onShow } from '@dcloudio/uni-app';
-import { aiApi, chatApi, ChatStreamError, EMPTY_REPLY_FALLBACK, isUnauthorizedError } from '@todo/api-core';
+import { aiApi, ApiError, chatApi, ChatStreamError, EMPTY_REPLY_FALLBACK, isUnauthorizedError } from '@todo/api-core';
 import type { ChatMessage, ChatToolTrace, UserMemory } from '@todo/api-core';
 
 import MemeToast from '@/components/MemeToast.vue';
 import PrivacyDialog from '@/components/PrivacyDialog.vue';
+import GoalPlans from '@/components/GoalPlans.vue';
 import { useAuth } from '@/composables/useAuth';
 import { useChat } from '@/composables/useChat';
 import { useVoiceInput } from '@/composables/useVoiceInput';
 import { markSessionRead } from '@/utils/chatRead';
 import { safeSlice } from '@/utils/safeSlice';
-import { estimateCost, formatCny, formatTokens } from '@/utils/tokenBudget';
+import { estimateSessionCost, formatCny, formatTokens } from '@/utils/tokenBudget';
 
 /* ---------------- 契约 ---------------- */
 
@@ -59,6 +62,14 @@ const {
 
 const toastMessage = ref('');
 const toastKey = ref(0);
+const goalPlanEnabled = import.meta.env.VITE_GOAL_PLAN === 'on';
+const goalPlansRef = ref<InstanceType<typeof GoalPlans> | null>(null);
+
+async function handleGoalPlan(): Promise<void> {
+  const goal = input.value.trim();
+  if (!goal) { say('先在输入框写下想实现的目标'); return; }
+  await goalPlansRef.value?.start(goal);
+}
 
 function say(message: string): void {
   toastMessage.value = message;
@@ -274,7 +285,7 @@ function readJsonMode(): boolean {
   }
 }
 
-async function sendJson(text: string): Promise<void> {
+async function sendJson(text: string, clientTurnId: string, appendUser = true, sessionId = currentSessionId.value, selectedModel = modelParam()): Promise<void> {
   const gen = stamp();
   const userMsg: ChatMessage = {
     id: `local-user-${Date.now()}`,
@@ -282,13 +293,14 @@ async function sendJson(text: string): Promise<void> {
     content: text,
     createdAt: new Date().toISOString(),
   };
-  messages.value = [...messages.value, userMsg];
+  if (appendUser) messages.value = [...messages.value, userMsg];
   streaming.value = true;
   try {
     const reply = await chatApi.send({
-      sessionId: currentSessionId.value ?? undefined,
+      sessionId: sessionId ?? undefined,
       message: text,
-      model: modelParam(),
+      model: selectedModel,
+	  clientTurnId,
     });
     if (!isCurrent(gen)) return;
     currentSessionId.value = reply.sessionId;
@@ -304,11 +316,7 @@ async function sendJson(text: string): Promise<void> {
     messages.value = [...messages.value, assistantMsg];
     if (reply.usage) {
       usage.value = reply.usage;
-      sessionUsage.value = {
-        tokensIn: (sessionUsage.value?.tokensIn ?? 0) + (reply.usage.prompt_tokens ?? 0),
-        tokensOut: (sessionUsage.value?.tokensOut ?? 0) + (reply.usage.completion_tokens ?? 0),
-        model: reply.usage.model ?? sessionUsage.value?.model,
-      };
+      sessionUsage.value = accumulateUsage(sessionUsage.value, reply.usage);
     }
     await fetchSessions().catch(() => {});
   } finally {
@@ -316,21 +324,44 @@ async function sendJson(text: string): Promise<void> {
   }
 }
 
+let activeClientTurnId = '';
+let pendingClientTurn: { id: string; text: string; sessionId: string | null; model?: string } | null = null;
 async function dispatch(text: string): Promise<void> {
+  const sessionIdAtSubmit = currentSessionId.value;
+  const selectedModel = modelParam();
+  const clientTurnId = pendingClientTurn?.text === text && pendingClientTurn.sessionId === sessionIdAtSubmit && pendingClientTurn.model === selectedModel
+    ? pendingClientTurn.id : newClientTurnId();
+  pendingClientTurn = { id: clientTurnId, text, sessionId: sessionIdAtSubmit, model: selectedModel };
+  activeClientTurnId = clientTurnId;
   if (jsonMode.value) {
-    await sendJson(text);
+    await sendJson(text, clientTurnId, true, sessionIdAtSubmit, selectedModel);
+    pendingClientTurn = null;
     return;
   }
   try {
-    await send(text, modelParam());
+    await send(text, selectedModel, clientTurnId);
+    pendingClientTurn = null;
   } catch (err) {
-    // 帧层报错（连接被掐 / 分片解析失败）说明流式通道不可用：切 JSON 模式重发一次
-    if (err instanceof ChatStreamError) {
-      jsonMode.value = true;
-      say('流式通道不稳，已切 JSON 模式重发 🪫');
-      await sendJson(text);
+    let lookupError: unknown;
+    const turn = await chatApi.getTurn(clientTurnId).catch((error) => { lookupError = error; return null; });
+    if (turn?.status === 'completed' && turn.result) {
+      await selectSession(turn.result.sessionId);
+      pendingClientTurn = null;
       return;
     }
+    if (turn?.status === 'running' || turn?.status === 'outcome_unknown') {
+      say(turn.status === 'running' ? '这轮仍在处理，请稍后刷新会话' : '回合结果无法核实，请先核对任务和记忆');
+      return;
+    }
+    // Only a confirmed 404 means the first submission was never claimed.
+    if ((err instanceof ChatStreamError || err instanceof ApiError) && (lookupError as { status?: number } | undefined)?.status === 404) {
+      jsonMode.value = true;
+      say('流式通道不稳，已切 JSON 模式重发 🪫');
+      await sendJson(text, clientTurnId, false, sessionIdAtSubmit, selectedModel);
+      pendingClientTurn = null;
+      return;
+    }
+    if (turn?.status === 'failed') pendingClientTurn = null;
     throw err;
   }
 }
@@ -344,6 +375,7 @@ async function handleSend(): Promise<void> {
     // 只有真发出去才清空，失败时留着原文方便重试
     input.value = '';
     markRead();
+    void goalPlansRef.value?.refresh();
     await scrollToBottom();
   } catch (err) {
     fail(err);
@@ -357,12 +389,17 @@ async function handleSend(): Promise<void> {
  * 所以这里只做两件事——解锁输入框、丢掉已收到的半截流。
  * 后端那一轮仍会跑完并落库，重新进入会话能看到完整回复。
  */
-function handleStop(): void {
+async function handleStop(): Promise<void> {
   if (!streaming.value) return;
   streaming.value = false;
   streamContent.value = '';
   toolEvents.value = [];
   say('半截回复已丢掉，输入解锁；这一轮后端仍会跑完并落库 ✋');
+  if (activeClientTurnId) {
+    const turn = await chatApi.getTurn(activeClientTurnId).catch(() => null);
+    if (turn?.status === 'completed' && turn.result) await selectSession(turn.result.sessionId).catch(() => {});
+    else if (turn?.status === 'outcome_unknown') say('回合结果无法核实，请先核对任务和记忆');
+  }
 }
 
 /* ---------------- 模型选择 ---------------- */
@@ -443,7 +480,7 @@ watch(voiceLastError, (err) => {
 const costText = computed(() => {
   const u = usage.value;
   if (!u) return '';
-  const est = estimateCost(u.prompt_tokens ?? 0, u.completion_tokens ?? 0, u.model);
+  const est = estimateSessionCost({ ...u, tokensIn: u.prompt_tokens, tokensOut: u.completion_tokens });
   const modelName = est.model ? ` · ${est.model}` : '';
   return `本轮 ${formatTokens(est.tokensIn)} 入 / ${formatTokens(est.tokensOut)} 出 ≈ ${formatCny(est.cny)}${
     est.estimated ? '（估）' : ''
@@ -453,8 +490,8 @@ const costText = computed(() => {
 const sessionCostText = computed(() => {
   const s = sessionUsage.value;
   if (!s || (s.tokensIn <= 0 && s.tokensOut <= 0)) return '';
-  const est = estimateCost(s.tokensIn, s.tokensOut, s.model);
-  return `本会话累计 ${formatTokens(s.tokensIn + s.tokensOut)} token ≈ ${formatCny(est.cny)}`;
+  const est = estimateSessionCost(s);
+  return `Agent 累计 ${formatTokens(s.tokensIn + s.tokensOut)} token ≈ ${formatCny(est.cny)}（估算；不含摘要、检索和语音；${est.model}）`;
 });
 
 /* ---------------- 关怀 / 记忆 ---------------- */
@@ -591,6 +628,7 @@ async function bootstrap(): Promise<void> {
 
 onShow(() => {
   void bootstrap();
+  void goalPlansRef.value?.refresh();
 });
 
 onBeforeUnmount(() => {
@@ -667,6 +705,7 @@ onBeforeUnmount(() => {
         scroll-with-animation
       >
         <view class="msg-inner">
+          <GoalPlans v-if="goalPlanEnabled" ref="goalPlansRef" :session-id="currentSessionId" @error="fail" @session-created="currentSessionId = $event" />
           <view v-if="loadingMessages" class="hint">
             <text class="hint-text">正在翻旧账… 📖</text>
           </view>
@@ -780,6 +819,7 @@ onBeforeUnmount(() => {
         </view>
 
         <view class="composer-row">
+          <view v-if="goalPlanEnabled" class="btn btn--mini btn--pink" @tap="handleGoalPlan"><text>规划目标</text></view>
           <view
             class="mic"
             :class="{ 'mic--on': voiceRecording, 'mic--busy': voiceUploading || streaming }"

@@ -59,6 +59,8 @@ function failLocal(message: string): void {
  * 还会把已经收尾的状态又改回 uploading。所以回调只在第一次拿 manager 时绑一次，
  * 之后 recorderManager 一律不置空（置空也没用，下一次拿回来的还是同一个对象）。
  */
+let activeRecordGen = 0;
+
 function getRecorder(): UniApp.RecorderManager {
   if (!recorderManager) {
     const rm = uni.getRecorderManager();
@@ -78,7 +80,8 @@ function getRecorder(): UniApp.RecorderManager {
 
 async function handleRecorderStop(res: any): Promise<void> {
   clearTimers();
-  if (status.value !== 'recording') return;
+  const stopGen = activeRecordGen;
+  if (status.value !== 'recording' || !isCurrent(stopGen)) return;
 
   const durationMs = Number(res?.duration ?? 0);
   const duration = durationMs / 1000;
@@ -209,6 +212,7 @@ async function startVoice(): Promise<void> {
   const rm = getRecorder();
 
   try {
+    activeRecordGen = stamp();
     // PCM 才有 frameBuffer，也才轮得到我们自己套 WAV 头；
     // encodeBitRate 对 PCM 没意义，不传。
     rm.start({

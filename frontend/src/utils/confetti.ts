@@ -63,7 +63,9 @@ export function fireConfetti(originX?: number, originY?: number): void {
 		if (elapsed < LIFETIME_MS) {
 			requestAnimationFrame(tick);
 		} else {
-			pieces.forEach((p) => p.el.remove());
+			pieces.forEach((p) => {
+				p.el.remove();
+			});
 		}
 	};
 

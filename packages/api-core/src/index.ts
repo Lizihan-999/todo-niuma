@@ -4,6 +4,7 @@ export {
 	ChatStreamError,
 	isUnauthorizedError,
 } from './types.js';
+export { newClientTurnId } from './turn-id.js';
 
 export type {
 	// Shared re-exports
@@ -39,6 +40,12 @@ export type {
 	ChatToolTrace,
 	ChatUsage,
 	ChatSendInput,
+	ChatTurnView,
+	PlanStatus,
+	PlanItem,
+	ApprovedPlanItem,
+	PlanView,
+	PlanDecisionItem,
 	ChatJsonReply,
 	CareStats,
 	CarePayload,
@@ -46,6 +53,15 @@ export type {
 	SessionUsage,
 	ChatSessionDetail,
 	UserMemory,
+	FeedbackCategory,
+	UserFeedbackItem,
+	AiUsageSummary,
+	BlockerReasonCode,
+	TaskExecutionLog,
+	TodayFocusResult,
+	PlanDiagnosis,
+	WeeklyReviewResult,
+	AgentSkillSummary,
 } from './types.js';
 
 /* ---------------- adapter ---------------- */
@@ -81,3 +97,4 @@ export {
 	kbApi,
 	chatApi,
 } from './endpoints.js';
+export { accumulateUsage } from './usage.js';

@@ -151,7 +151,10 @@ export async function extractPdfChunks(
 
 	try {
 		if (doc.numPages > MAX_PAGES) {
-			throw new PdfExtractError(`这 PDF 有 ${doc.numPages} 页，超出军师的 30 页上限，拆薄点再来 📚`, 'TOO_MANY_PAGES');
+			throw new PdfExtractError(
+				`这 PDF 有 ${doc.numPages} 页，超出军师的 30 页上限，拆薄点再来 📚`,
+				'TOO_MANY_PAGES',
+			);
 		}
 
 		const pageTexts: string[] = [];
@@ -180,6 +183,5 @@ export async function extractPdfChunks(
 		return { chunks, emptyPages, totalPages: doc.numPages, truncated };
 	} finally {
 		void loadingTask.destroy();
-
 	}
 }

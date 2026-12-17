@@ -6,9 +6,9 @@
   "versionCode": "100",
   "transformPx": false,
   "mp-weixin": {
-    "appid": "wx_placeholder_appid",
+    "appid": "",
     "setting": {
-      "urlCheck": false,
+      "urlCheck": true,
       "es6": true,
       "enhance": true,
       "postcss": true,
@@ -17,11 +17,6 @@
     "usingComponents": true,
     "optimization": {
       "subPackages": true
-    },
-    "permission": {
-      "scope.userLocation": {
-        "desc": "你的位置信息将用于小程序位置接口的效果展示"
-      }
     },
     "__usePrivacyCheck__": true
   },

@@ -2,17 +2,31 @@
 import type { AiKeyInfo, ProfilePatch, UserProfile } from '@todo/shared';
 import { profileApi } from '@todo/api-core';
 import { getBaseUrl } from '@/api/adapter';
+import { useAuth } from './useAuth';
 
 const profile = ref<UserProfile | null>(null);
 const avatarVersion = ref(0);
+let inFlightFetch: Promise<void> | null = null;
 
 export function useProfile() {
+  const { user } = useAuth();
   const avatarUrl = computed(() =>
-    profile.value?.hasAvatar ? `${getBaseUrl()}/api/profile/avatar?t=${avatarVersion.value}` : '',
+    profile.value?.hasAvatar
+      ? `${getBaseUrl()}/api/profile/avatar?u=${encodeURIComponent(user.value?.id ?? '')}&t=${avatarVersion.value}`
+      : '',
   );
 
   async function fetchProfile(): Promise<void> {
-    profile.value = await profileApi.get();
+    if (inFlightFetch) return inFlightFetch;
+    inFlightFetch = profileApi
+      .get()
+      .then((res) => {
+        profile.value = res;
+      })
+      .finally(() => {
+        inFlightFetch = null;
+      });
+    return inFlightFetch;
   }
 
   async function updateProfile(patch: ProfilePatch): Promise<UserProfile> {
@@ -40,6 +54,8 @@ export function useProfile() {
 
   function reset(): void {
     profile.value = null;
+    avatarVersion.value += 1;
+    inFlightFetch = null;
   }
 
   return { profile, avatarUrl, fetchProfile, updateProfile, setApiKey, removeApiKey, markAiKeyMissing, reset };

@@ -7,12 +7,9 @@ export interface TaskFilterState {
   completed?: boolean;
 }
 
-/** 本地 'YYYY-MM-DD' */
-export function todayStr(): string {
-  const d = new Date();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${d.getFullYear()}-${mm}-${dd}`;
+/** 北京时间（UTC+8）'YYYY-MM-DD'，与后端 todayBeijing() 口径严格一致 */
+export function todayStr(nowMs: number = Date.now()): string {
+  return new Date(nowMs + 8 * 3600_000).toISOString().slice(0, 10);
 }
 
 /** 逾期 = 有截止日期 且 早于今天 且 未完成 */
@@ -24,16 +21,16 @@ function messageOf(err: unknown): string {
   return err instanceof Error && err.message ? err.message : '出错了，牛马叹气';
 }
 
-export function useTasks() {
-  const tasks = ref<Task[]>([]);
-  const loading = ref(false);
-  const error = ref('');
-  const sortBy = ref<TaskSortKey>('createdAt');
-  const order = ref<SortOrder>('desc');
-  const filter = ref<TaskFilterState>({});
+const tasks = ref<Task[]>([]);
+const loading = ref(false);
+const error = ref('');
+const sortBy = ref<TaskSortKey>('createdAt');
+const order = ref<SortOrder>('desc');
+const filter = ref<TaskFilterState>({});
+let fetchSeq = 0;
+const aiRanking = ref<string[] | null>(null);
 
-  let fetchSeq = 0;
-  const aiRanking = ref<string[] | null>(null);
+export function useTasks() {
 
   const displayTasks = computed(() => {
     const arr = [...tasks.value];
@@ -137,13 +134,14 @@ export function useTasks() {
   }
 
   async function removeTask(id: string): Promise<void> {
+    const seq = fetchSeq;
     const snapshot = tasks.value;
     tasks.value = tasks.value.filter((t) => t.id !== id);
     error.value = '';
     try {
       await taskApi.remove(id);
     } catch (err) {
-      if (snapshot.some((t) => t.id === id)) tasks.value = snapshot;
+      if (seq === fetchSeq && snapshot.some((t) => t.id === id)) tasks.value = snapshot;
       error.value = messageOf(err);
       throw err;
     }

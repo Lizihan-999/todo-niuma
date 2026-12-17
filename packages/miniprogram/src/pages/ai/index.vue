@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { onShow } from '@dcloudio/uni-app';
 import { aiApi, ApiError, getAdapter, isUnauthorizedError, kbApi } from '@todo/api-core';
-import type { AiParseResult } from '@todo/api-core';
+import type { AiParseResult, TodayFocusResult, WeeklyReviewResult } from '@todo/api-core';
 import type { Priority } from '@todo/shared';
 
 import MemeToast from '@/components/MemeToast.vue';
@@ -503,6 +503,37 @@ function clearRanking(): void {
   say('已还原成你自己的排序 ↩️');
 }
 
+/* ---------------- 今日聚焦与每周复盘 ---------------- */
+
+const focusResult = ref<TodayFocusResult | null>(null);
+const focusLoading = ref(false);
+const reviewResult = ref<WeeklyReviewResult | null>(null);
+const reviewLoading = ref(false);
+
+async function handleTodayFocus(): Promise<void> {
+  if (focusLoading.value) return;
+  focusLoading.value = true;
+  try {
+    focusResult.value = await aiApi.todayFocus();
+  } catch (err) {
+    fail(err);
+  } finally {
+    focusLoading.value = false;
+  }
+}
+
+async function handleWeeklyReview(): Promise<void> {
+  if (reviewLoading.value) return;
+  reviewLoading.value = true;
+  try {
+    reviewResult.value = await aiApi.weeklyReview({ saveMemory: true });
+  } catch (err) {
+    fail(err);
+  } finally {
+    reviewLoading.value = false;
+  }
+}
+
 /* ---------------- 一键上架 ---------------- */
 
 async function handleSubmitDrafts(): Promise<void> {
@@ -785,6 +816,29 @@ onBeforeUnmount(() => {
               <text class="rank-preview-no">{{ idx + 1 }}</text>
               <text class="rank-preview-name">{{ t.title }}</text>
             </view>
+          </view>
+
+          <view class="dashed-sep"></view>
+          <view class="ai-btn-row">
+            <view class="btn btn--yellow ai-flex1" @tap="handleTodayFocus()">
+              <text>{{ focusLoading ? '推算中…' : '今日三件事 🎯' }}</text>
+            </view>
+            <view class="btn btn--blue ai-flex1" @tap="handleWeeklyReview()">
+              <text>{{ reviewLoading ? '生成中…' : '本周复盘 📊' }}</text>
+            </view>
+          </view>
+
+          <view v-if="focusResult" class="rank-preview">
+            <text class="rank-preview-title">{{ focusResult.aiGenerated ? 'AI 生成内容 · 请核实' : '智能规则排班' }} · {{ focusResult.summary }}</text>
+            <view v-for="(it, idx) in focusResult.items" :key="it.taskId" class="rank-preview-row">
+              <text class="rank-preview-no">{{ idx + 1 }}</text>
+              <text class="rank-preview-name">{{ it.title }}（{{ it.nextStep }}）</text>
+            </view>
+          </view>
+
+          <view v-if="reviewResult" class="rank-preview">
+            <text class="rank-preview-title">{{ reviewResult.aiGenerated ? 'AI 生成周复盘' : '数据周复盘' }} · {{ reviewResult.summary }}</text>
+            <text class="ai-panel-note">完成 {{ reviewResult.stats.completedOnce }} 项 · 打卡 {{ reviewResult.stats.dailyCheckins }} 项</text>
           </view>
         </view>
 

@@ -12,7 +12,13 @@ import type { DocExtractResult } from './textExtract';
 
 /** docx 魔数：ZIP 本地文件头 PK\x03\x04（改扩展名的 txt 通不过，直接梗式拒收） */
 function isZipMagic(bytes: Uint8Array): boolean {
-	return bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+	return (
+		bytes.length >= 4 &&
+		bytes[0] === 0x50 &&
+		bytes[1] === 0x4b &&
+		bytes[2] === 0x03 &&
+		bytes[3] === 0x04
+	);
 }
 
 /**
@@ -25,7 +31,10 @@ export async function extractDocxChunks(file: File): Promise<DocExtractResult> {
 
 	// 伪 docx（改扩展名的 txt/空壳）：ZIP 魔数通不过，别浪费 mammoth 一趟
 	if (!isZipMagic(new Uint8Array(arrayBuffer))) {
-		throw new DocExtractError('这份文件军师啃不动，换个格式试试？（伪装成 docx 可不行）🥲', 'PARSE_FAILED');
+		throw new DocExtractError(
+			'这份文件军师啃不动，换个格式试试？（伪装成 docx 可不行）🥲',
+			'PARSE_FAILED',
+		);
 	}
 
 	// 动态 import：mammoth 独立 chunk，不进首屏（CJS bundle，Vite 互操作下取 .default）
@@ -36,7 +45,10 @@ export async function extractDocxChunks(file: File): Promise<DocExtractResult> {
 		const result = await mammoth.extractRawText({ arrayBuffer });
 		text = (result.value ?? '').trim();
 	} catch {
-		throw new DocExtractError('这份 docx 军师啃不动，可能坏了，换个格式试试？🥲', 'PARSE_FAILED');
+		throw new DocExtractError(
+			'这份 docx 军师啃不动，可能坏了，换个格式试试？🥲',
+			'PARSE_FAILED',
+		);
 	}
 
 	if (!text) {

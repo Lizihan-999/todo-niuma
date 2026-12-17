@@ -97,10 +97,12 @@ async function startVoice(): Promise<void> {
 	lastError.value = null;
 	seconds.value = 0;
 
+	const gen = stamp();
 	const mic = new MicRecorder();
 	try {
 		await mic.start();
 	} catch (err) {
+		if (!isCurrent(gen)) return;
 		// NotAllowedError（拒授权）/ NotFoundError（没麦克风）/ NotReadableError（被占用）统一降级
 		const name = err instanceof Error ? err.name : '';
 		const message =
@@ -113,6 +115,10 @@ async function startVoice(): Promise<void> {
 		status.value = 'error';
 		errorText.value = message;
 		lastError.value = err instanceof Error ? err : new Error(message);
+		return;
+	}
+	if (!isCurrent(gen)) {
+		mic.cancel();
 		return;
 	}
 
@@ -144,7 +150,7 @@ async function stopVoice(): Promise<void> {
 		return;
 	}
 
-	let clip;
+	let clip: Awaited<ReturnType<typeof mic.stop>>;
 	try {
 		clip = await mic.stop();
 	} catch {
@@ -185,7 +191,8 @@ async function stopVoice(): Promise<void> {
 		// 主动 abort（cancel/reset）或代际已失效：静默丢弃，不落错误状态
 		if (!isCurrent(gen)) return;
 		status.value = 'error';
-		errorText.value = err instanceof Error && err.message ? err.message : '语音转写翻车了 🫠 先手打吧';
+		errorText.value =
+			err instanceof Error && err.message ? err.message : '语音转写翻车了 🫠 先手打吧';
 		lastError.value = err;
 	}
 }

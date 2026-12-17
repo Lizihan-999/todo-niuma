@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { onShow } from '@dcloudio/uni-app';
-import { isUnauthorizedError } from '@todo/api-core';
+import { authApi, isUnauthorizedError, profileApi, type AiUsageSummary, type FeedbackCategory } from '@todo/api-core';
 
 import MemeToast from '@/components/MemeToast.vue';
 import PrivacyDialog from '@/components/PrivacyDialog.vue';
@@ -10,8 +10,10 @@ import { useAuth } from '@/composables/useAuth';
 import { useChat } from '@/composables/useChat';
 import { useKb } from '@/composables/useKb';
 import { useProfile } from '@/composables/useProfile';
+import { useTags } from '@/composables/useTags';
 import { useTasks } from '@/composables/useTasks';
 import { downloadAuthedImage } from '@/utils/authedImage';
+import { clearChatRead } from '@/utils/chatRead';
 
 /* ---------------- 契约 ---------------- */
 
@@ -24,6 +26,7 @@ const BAR_WIDTHS = [3, 1, 2, 1, 4, 1, 2, 3, 1, 2, 1, 4, 2, 1, 3, 1, 2, 4, 1, 2, 
 const { user, checking, checkSession, wxLogin, logout, markLoggedOut } = useAuth();
 const { profile, avatarUrl, fetchProfile, reset: resetProfile } = useProfile();
 const { tasks, fetchTasks, reset: resetTasks } = useTasks();
+const { reset: resetTags } = useTags();
 const { reset: resetKb } = useKb();
 const { clear: clearDrafts } = useAiDrafts();
 const { clear: clearChat } = useChat();
@@ -39,10 +42,12 @@ function say(message: string): void {
 /** 换账号/登出必须清干净所有单例态，否则上一账号的任务、草稿、会话会串台 */
 function clearLocal(): void {
   resetTasks();
+  resetTags();
   resetKb();
   resetProfile();
   clearDrafts();
   clearChat();
+  clearChatRead();
   avatarSrc.value = '';
 }
 
@@ -145,9 +150,9 @@ function handleWx(): void {
 
 async function runWxLogin(switched: boolean): Promise<void> {
   wxBusy.value = true;
-  clearLocal();
   try {
     const account = await wxLogin();
+    clearLocal();
     await Promise.all([fetchProfile().catch(() => {}), fetchTasks({ completed: false }).catch(() => {})]);
     uni.vibrateShort({ type: 'medium', fail: () => {} });
     say(switched ? `已切到「${account.username}」，工牌换新 🪪` : `微信登录成功，「${account.username}」上岗 🪪`);
@@ -207,6 +212,130 @@ function goHome(): void {
   uni.switchTab({ url: '/pages/index/index' });
 }
 
+/* ---------------- 上线合规：用量 / 反馈 / 导出 / 解绑 / 注销 ---------------- */
+
+const aiUsage = ref<AiUsageSummary | null>(null);
+const feedbackCategories: Array<{ value: FeedbackCategory; label: string }> = [
+  { value: 'bug', label: '功能异常' },
+  { value: 'ai_quality', label: 'AI 生成质量' },
+  { value: 'feature', label: '产品建议' },
+  { value: 'privacy', label: '隐私与合规' },
+  { value: 'other', label: '其他' },
+];
+const feedbackCatIndex = ref(0);
+const feedbackContent = ref('');
+const feedbackBusy = ref(false);
+const actionBusy = ref(false);
+
+function onFeedbackCatChange(e: { detail?: { value?: unknown } }): void {
+  const idx = Number(e.detail?.value ?? 0);
+  feedbackCatIndex.value = Number.isFinite(idx) && idx >= 0 && idx < feedbackCategories.length ? idx : 0;
+}
+
+async function handleSubmitFeedback(): Promise<void> {
+  const content = feedbackContent.value.trim();
+  if (!content || feedbackBusy.value) {
+    if (!content) say('先写点反馈内容再提交 📝');
+    return;
+  }
+  feedbackBusy.value = true;
+  try {
+    await profileApi.submitFeedback({
+      category: feedbackCategories[feedbackCatIndex.value].value,
+      content,
+    });
+    feedbackContent.value = '';
+    say('反馈已收到，感谢你的建议 🙏');
+  } catch (err) {
+    fail(err);
+  } finally {
+    feedbackBusy.value = false;
+  }
+}
+
+async function handleExportData(): Promise<void> {
+  if (actionBusy.value) return;
+  actionBusy.value = true;
+  try {
+    const exported = await profileApi.exportData();
+    const json = JSON.stringify(exported, null, 2);
+    const wxRuntime = (globalThis as {
+      wx?: {
+        env?: { USER_DATA_PATH?: string };
+        getFileSystemManager?: () => { writeFileSync?: (p: string, d: string, enc: string) => void };
+        shareFileMessage?: (opts: { filePath: string; fileName?: string }) => void;
+      };
+    }).wx;
+    if (json.length > 50_000 && wxRuntime?.env?.USER_DATA_PATH && wxRuntime.getFileSystemManager) {
+      const filePath = `${wxRuntime.env.USER_DATA_PATH}/todo-export-${Date.now()}.json`;
+      wxRuntime.getFileSystemManager().writeFileSync?.(filePath, json, 'utf8');
+      wxRuntime.shareFileMessage?.({ filePath, fileName: 'todo-export.json' });
+      say(`导出内容较长（${json.length} 字），已保存为临时文件 📦`);
+      return;
+    }
+    uni.setClipboardData({
+      data: json.slice(0, 60_000),
+      success: () =>
+        say(
+          json.length > 60_000
+            ? `导出内容已截断前 60000 字到剪贴板，完整数据建议用网页端导出 📦`
+            : '个人数据 JSON 已复制到剪贴板 📦',
+        ),
+      fail: () => say('剪贴板写入失败，建议稍后重试'),
+    });
+  } catch (err) {
+    fail(err);
+  } finally {
+    actionBusy.value = false;
+  }
+}
+
+function handleUnbindWechat(): void {
+  if (actionBusy.value) return;
+  uni.showModal({
+    title: '解除微信绑定？',
+    content: '解除后可使用用户名与密码登录；纯微信注册账号建议直接注销。',
+    confirmText: '确认解绑',
+    cancelText: '取消',
+    success: async (res) => {
+      if (!res.confirm) return;
+      actionBusy.value = true;
+      try {
+        await authApi.unbindWechat();
+        say('已解除微信绑定 🔓');
+      } catch (err) {
+        fail(err);
+      } finally {
+        actionBusy.value = false;
+      }
+    },
+  });
+}
+
+function handleDeleteAccount(): void {
+  if (actionBusy.value) return;
+  uni.showModal({
+    title: '永久注销账号？',
+    content: '不可撤销！将永久删除全部待办、标签、知识库、记忆与对话记录。',
+    confirmText: '确认注销',
+    cancelText: '再想想',
+    success: async (res) => {
+      if (!res.confirm) return;
+      actionBusy.value = true;
+      try {
+        await profileApi.deleteAccount();
+        markLoggedOut();
+        clearLocal();
+        say('账号已永久注销 👋');
+      } catch (err) {
+        fail(err);
+      } finally {
+        actionBusy.value = false;
+      }
+    },
+  });
+}
+
 /* ---------------- 生命周期 ---------------- */
 
 async function bootstrap(): Promise<void> {
@@ -219,6 +348,7 @@ async function bootstrap(): Promise<void> {
     return;
   }
   await loadAvatar();
+  void profileApi.aiUsage().then((u) => { aiUsage.value = u; }).catch(() => {});
   try {
     await fetchTasks({ completed: false });
   } catch (err) {
@@ -395,6 +525,50 @@ onShow(() => {
           <!-- 登出 -->
           <view class="btn btn--pink logout" :class="{ 'btn--busy': loggingOut }" @tap="handleLogout">
             <text>{{ loggingOut ? '正在下班…' : '登出 · 下班打卡' }}</text>
+          </view>
+
+          <!-- 用量、反馈与隐私管理 -->
+          <view v-if="aiUsage" class="card">
+            <text class="section-title">今日 AI 用量</text>
+            <text class="muted">
+              对话 {{ aiUsage.usedToday.chatCalls }} 次（共享余 {{ aiUsage.remainingSharedQuota.chatCalls }}/{{ aiUsage.limits.dailyChatLimit }}） · 规划 {{ aiUsage.usedToday.planCalls }} 次（共享余 {{ aiUsage.remainingSharedQuota.planCalls }}/{{ aiUsage.limits.dailyPlanLimit }}）
+            </text>
+          </view>
+
+          <view class="card">
+            <text class="section-title">意见反馈与隐私管理</text>
+            <picker
+              mode="selector"
+              :range="feedbackCategories.map((c) => c.label)"
+              :value="feedbackCatIndex"
+              @change="onFeedbackCatChange"
+            >
+              <view class="wx-row">
+                <text class="wx-title">反馈类型</text>
+                <text class="wx-sub">{{ feedbackCategories[feedbackCatIndex].label }} ▾</text>
+              </view>
+            </picker>
+            <textarea
+              v-model="feedbackContent"
+              class="input"
+              maxlength="1000"
+              placeholder="遇到问题或有建议？写在这里反馈给我们（≤1000字）"
+            />
+            <view class="btn btn--mini btn--green" :class="{ 'btn--busy': feedbackBusy }" @tap="handleSubmitFeedback">
+              <text>{{ feedbackBusy ? '提交中…' : '提交反馈 📮' }}</text>
+            </view>
+            <view class="dashed-sep"></view>
+            <view class="gate-actions">
+              <view class="btn btn--mini btn--yellow" @tap="handleExportData">
+                <text>导出个人数据 📦</text>
+              </view>
+              <view class="btn btn--mini" @tap="handleUnbindWechat">
+                <text>解除微信绑定 🔓</text>
+              </view>
+              <view class="btn btn--mini btn--pink" @tap="handleDeleteAccount">
+                <text>注销账号 🗑️</text>
+              </view>
+            </view>
           </view>
         </template>
 

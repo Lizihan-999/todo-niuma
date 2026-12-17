@@ -2,10 +2,11 @@
 import { kbApi } from '@todo/api-core';
 import type { KbCreateInput, KbItem } from '@todo/shared';
 
+const items = ref<KbItem[]>([]);
+const loading = ref(false);
+const error = ref('');
+
 export function useKb() {
-  const items = ref<KbItem[]>([]);
-  const loading = ref(false);
-  const error = ref('');
 
   async function fetch(q?: string): Promise<void> {
     loading.value = true;

@@ -1,7 +1,7 @@
 ﻿import { ref } from 'vue';
 import type { AuthUser, LoginInput, RegisterInput } from '@todo/shared';
 import { authApi, isUnauthorizedError } from '@todo/api-core';
-import { getBaseUrl } from '@/api/adapter';
+import { getBaseUrl } from '../api/adapter';
 
 /**
  * 登录态为模块级单例：小程序端 token 存 storage，
@@ -34,9 +34,10 @@ export function useAuth() {
       method: 'POST',
       body: input,
     });
-    if (data.token) {
-      uni.setStorageSync('token', data.token);
+    if (typeof data.token !== 'string' || !data.token || !data.user?.id) {
+      throw new Error('登录响应缺少凭证，请重试');
     }
+    uni.setStorageSync('token', data.token);
     user.value = data.user;
     return data.user;
   }
@@ -46,9 +47,10 @@ export function useAuth() {
       method: 'POST',
       body: input,
     });
-    if (data.token) {
-      uni.setStorageSync('token', data.token);
+    if (typeof data.token !== 'string' || !data.token || !data.user?.id) {
+      throw new Error('登录响应缺少凭证，请重试');
     }
+    uni.setStorageSync('token', data.token);
     user.value = data.user;
     return data.user;
   }
@@ -99,7 +101,7 @@ async function rawRequest<T>(path: string, opts: { method: string; body: unknown
       url: baseUrl + path,
       method: opts.method as any,
       data: opts.body as any,
-      header: { 'Content-Type': 'application/json' },
+      header: { 'Content-Type': 'application/json', 'X-Auth-Mode': 'bearer' },
       success: (res: any) => {
         if (res.statusCode >= 400) {
           const body = res.data as any;

@@ -63,22 +63,44 @@ class Utf8Decoder {
         break;
       }
 
+      let valid = true;
+      for (let k = 1; k < seqLen; k += 1) {
+        if ((buf[i + k] & 0xc0) !== 0x80) {
+          valid = false;
+          break;
+        }
+      }
+      if (!valid) {
+        result += '\uFFFD';
+        i += 1;
+        continue;
+      }
+
       let codePoint: number;
       if (seqLen === 1) {
         codePoint = byte;
       } else if (seqLen === 2) {
         codePoint = ((byte & 0x1f) << 6) | (buf[i + 1] & 0x3f);
+        if (codePoint < 0x80) valid = false;
       } else if (seqLen === 3) {
         codePoint =
           ((byte & 0x0f) << 12) |
           ((buf[i + 1] & 0x3f) << 6) |
           (buf[i + 2] & 0x3f);
+        if (codePoint < 0x800 || (codePoint >= 0xd800 && codePoint <= 0xdfff)) valid = false;
       } else {
         codePoint =
           ((byte & 0x07) << 18) |
           ((buf[i + 1] & 0x3f) << 12) |
           ((buf[i + 2] & 0x3f) << 6) |
           (buf[i + 3] & 0x3f);
+        if (codePoint < 0x10000 || codePoint > 0x10ffff) valid = false;
+      }
+
+      if (!valid) {
+        result += '\uFFFD';
+        i += 1;
+        continue;
       }
 
       result += String.fromCodePoint(codePoint);
@@ -144,8 +166,33 @@ export class WxRequestAdapter implements HttpAdapter {
     const token = uni.getStorageSync('token');
     const decoder = new Utf8Decoder();
     let buffer = '';
-    let aborted = false;
-
+    let settled = false;
+    let status = 200;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      onError?.(error);
+    };
+    const emit = (frame: SSEFrame) => {
+      if (settled) return;
+      if (frame.event === 'done' || frame.event === 'error') {
+        try {
+          const data = JSON.parse(frame.data);
+          if (frame.event === 'done') {
+            if (typeof data?.sessionId !== 'string') return;
+          } else if (
+            !data ||
+            (typeof data.error !== 'string' && typeof data.message !== 'string' && data.error == null)
+          ) {
+            return;
+          }
+        } catch {
+          return;
+        }
+        settled = true;
+      }
+      onFrame(frame);
+    };
     const task = uni.request({
       url: BASE_URL + path,
       method: 'POST',
@@ -154,31 +201,47 @@ export class WxRequestAdapter implements HttpAdapter {
       header: {
         'Content-Type': 'application/json',
         Accept: 'text/event-stream',
+        'X-Request-Budget-Ms': '110000',
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       timeout: 120000,
-      success: () => {},
-      fail: (err: any) => {
-        if (!aborted && onError) {
-          onError(new ApiError(err.errMsg ?? 'stream failed', 0, 'STREAM_ERROR'));
+      success: (res: any) => {
+        if (settled) return;
+        if (status >= 200 && status < 300 && buffer.trim()) {
+          const flushed = parseSSEChunk(`${buffer}\n\n`);
+          buffer = flushed.remaining;
+          for (const frame of flushed.frames) emit(frame);
+          if (settled) return;
+        }
+        let data = res.data;
+        if (data instanceof ArrayBuffer) data = new Utf8Decoder().decode(data);
+        if (!data && buffer.trim()) data = buffer;
+        if (typeof data === 'string') {
+          try { data = JSON.parse(data); } catch { data = null; }
+        }
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          fail(new ApiError(data?.error ?? '请求失败', res.statusCode, data?.code));
+        } else if (typeof data?.reply === 'string' && typeof data?.sessionId === 'string') {
+          emit({data:JSON.stringify({delta:data.reply})});
+          emit({event:'done',data:JSON.stringify(data)});
+        } else {
+          fail(new ApiError('连接已结束，但回复未完成，请重试', 0, 'STREAM_INCOMPLETE'));
         }
       },
+      fail: (err: any) => fail(new ApiError(err.errMsg ?? 'stream failed', 0, 'STREAM_ERROR')),
     });
-
+    (task as any).onHeadersReceived?.((res: any) => {status = res.statusCode;});
     (task as any).onChunkReceived((res: { data: ArrayBuffer }) => {
-      if (aborted) return;
-      const text = decoder.decode(res.data);
-      buffer += text;
-      const { frames, remaining } = parseSSEChunk(buffer);
-      buffer = remaining;
-      for (const frame of frames) {
-        onFrame(frame);
-      }
+      if (settled) return;
+      buffer += decoder.decode(res.data);
+      if (status < 200 || status >= 300) return;
+      const parsed = parseSSEChunk(buffer);
+      buffer = parsed.remaining;
+      for (const frame of parsed.frames) emit(frame);
     });
-
     return {
       abort() {
-        aborted = true;
+        fail(new ApiError('请求已取消', 0, 'ABORTED'));
         task.abort();
       },
     };
@@ -196,6 +259,7 @@ export class WxRequestAdapter implements HttpAdapter {
         url: BASE_URL + path,
         filePath,
         name,
+        timeout: 60000,
         formData: formData as any,
         header: {
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
